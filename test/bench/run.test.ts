@@ -25,6 +25,7 @@ import {
 	type ResolvedCellConfig,
 	type TaskEntry,
 } from "../../bench/run";
+import { SH } from "./helpers";
 import type { TelemetryLog } from "../../bench/lib/telemetry";
 import { hermeticEnv } from "../../bench/lib/omp-run";
 import { applyEnvOverrides, DEFAULT_CONFIG, mergeConfig, resolveConfigPath, subagentGuardEnabled } from "../../src/config";
@@ -238,7 +239,7 @@ describe("argvForCell (bench_ci-extension-under-test-not-repo)", () => {
 		const e = argv.indexOf("-e");
 		expect(e).toBeGreaterThan(-1);
 		expect(argv[e + 1]).toBe(EXTENSION_ENTRY);
-		expect(EXTENSION_ENTRY.endsWith("/src/index.ts")).toBe(true);
+		expect(EXTENSION_ENTRY.endsWith(join("/src", "index.ts"))).toBe(true);
 		expect(argv).toContain("--no-extensions");
 		expect(argv.indexOf("--no-extensions")).toBeLessThan(e);
 		expect(argv).toContain("--no-skills");
@@ -261,9 +262,9 @@ describe("argvForCell (bench_ci-extension-under-test-not-repo)", () => {
 	test("the prompt is last, the overlay and session dir live in the run dir, plan cells add the plan-yolo flags", () => {
 		const exec = argvForCell(mk("advisory", "exec"), "/run/x", "m", "10m");
 		expect(exec.at(-1)).toBe("do the thing");
-		expect(exec[exec.indexOf("--config") + 1]).toBe("/run/x/overlay.yml");
-		expect(exec[exec.indexOf("--session-dir") + 1]).toBe("/run/x/sessions");
-		expect(exec[exec.indexOf("--cwd") + 1]).toBe("/run/x/repo");
+		expect(exec[exec.indexOf("--config") + 1]).toBe(join("/run/x", "overlay.yml"));
+		expect(exec[exec.indexOf("--session-dir") + 1]).toBe(join("/run/x", "sessions"));
+		expect(exec[exec.indexOf("--cwd") + 1]).toBe(join("/run/x", "repo"));
 		const plan = argvForCell(mk("advisory", "plan"), "/run/x", "m", "10m");
 		expect(plan.at(-1)).toBe("plan the thing");
 		expect(plan.slice(plan.indexOf("--plan-yolo"), plan.indexOf("--plan-yolo") + 3)).toEqual(["--plan-yolo", "--plan-yolo-into", "m"]);
@@ -283,8 +284,8 @@ describe("printed commands are shell-safe (bench_ci-dry-run-writes-and-crashes)"
 		expect(shellQuote("zai/glm-5.3-flash:max")).toBe("zai/glm-5.3-flash:max");
 	});
 
-	test.each([["rename `fetchUser` to `loadUser`"], ["$(id) and $HOME"], ["it's \"quoted\""], ["multi\nline"], ["semi; colon && pipe | redirect > file"], [""], ["*glob?"]])("%p round-trips through /bin/sh unchanged", async (s) => {
-		const proc = Bun.spawn(["/bin/sh", "-c", `printf %s ${shellQuote(s)}`], { stdout: "pipe", stderr: "pipe" });
+	test.each([["rename `fetchUser` to `loadUser`"], ["$(id) and $HOME"], ["it's \"quoted\""], ["multi\nline"], ["semi; colon && pipe | redirect > file"], [""], ["*glob?"]])("%p round-trips through sh unchanged", async (s) => {
+		const proc = Bun.spawn([SH, "-c", `printf %s ${shellQuote(s)}`], { stdout: "pipe", stderr: "pipe" });
 		const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
 		expect(out).toBe(s);
 	});

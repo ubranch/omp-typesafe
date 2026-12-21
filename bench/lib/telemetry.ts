@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 /**
  * Reads the extension's TYPESAFE_BENCH_LOG dump, written on session_shutdown:
  * { role, phases, stats, usage, costUsd, lastResolvedModel, history, ambiguity,
@@ -158,7 +160,8 @@ function isRecordObject(v: unknown): v is Record<string, unknown> {
 export async function readTelemetry(path: string): Promise<TelemetryLog | null> {
 	let parsed: unknown;
 	try {
-		parsed = await Bun.file(path).json();
+		// Not Bun.file, see readGlobalConfig.
+		parsed = JSON.parse(await readFile(path, "utf8"));
 	} catch {
 		return null;
 	}

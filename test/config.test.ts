@@ -174,9 +174,9 @@ describe("resolveConfigPath", () => {
 
 	test("follows PI_CODING_AGENT_DIR so omp profiles get their own typesafe.json", () => {
 		expect(resolveConfigPath({ PI_CODING_AGENT_DIR: "/home/u/.omp/profiles/work/agent" })).toBe(
-			"/home/u/.omp/profiles/work/agent/typesafe.json",
+			join("/home/u/.omp/profiles/work/agent", "typesafe.json"),
 		);
-		expect(configPath({ PI_CODING_AGENT_DIR: "/p/agent" })).toBe("/p/agent/typesafe.json");
+		expect(configPath({ PI_CODING_AGENT_DIR: "/p/agent" })).toBe(join("/p/agent", "typesafe.json"));
 	});
 
 	test("TYPESAFE_CONFIG still wins over PI_CODING_AGENT_DIR", () => {

@@ -217,7 +217,7 @@ describe("gitProvenance", () => {
 		expect((await gitProvenance(dir, paths)).diffSha).toBe(baseline.diffSha);
 		writeFileSync(join(dir, "src", "b.ts"), lines("5"));
 		expect((await gitProvenance(dir, paths)).diffSha).not.toBe(baseline.diffSha);
-	});
+	}, 60_000); // well over a hundred git processes, which start slowly on Windows
 
 	test("tracked edits and untracked edits are fingerprinted together", async () => {
 		const dir = await makeRepo();

@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { hermeticEnv, ompHitMaxTime, parseDuration, processInfraReasons, resolveOmp, runOmp, runProcess, subprocessTimeoutMs } from "../../bench/lib/omp-run";
-import { cleanupTmp, makeTmp } from "./helpers";
+import { cleanupTmp, exeName, makeTmp, SH } from "./helpers";
 
 afterAll(cleanupTmp);
 
@@ -54,7 +54,7 @@ describe("runOmp timeouts and failures (bench_ci-silent-infra-failures)", () => 
 
 	test("a hung process is killed at the timeout and flagged timedOut, keeping partial output", async () => {
 		const start = Date.now();
-		const r = await runProcess(["/bin/sh", "-c", "echo partial; exec sleep 30"], { cwd: CWD, env: {}, timeoutMs: 300 });
+		const r = await runProcess([SH, "-c", "echo partial; exec sleep 30"], { cwd: CWD, env: {}, timeoutMs: 1_500 });
 		expect(r.timedOut).toBe(true);
 		expect(r.stdout).toContain("partial");
 		expect(r.signal).toBe("SIGTERM");
@@ -63,19 +63,20 @@ describe("runOmp timeouts and failures (bench_ci-silent-infra-failures)", () => 
 	});
 
 	test("a grandchild holding the pipes open does not hang the harness after the kill", async () => {
-		// sh dies on SIGTERM but its background `sleep` keeps inheriting stdout/stderr; waiting for EOF would block ~3s.
+		// sh dies on SIGTERM but its background `sleep` keeps inheriting stdout/stderr; waiting for EOF would block ~6s.
 		const start = Date.now();
-		const r = await runProcess(["/bin/sh", "-c", "echo partial; sleep 3 & wait"], { cwd: CWD, env: {}, timeoutMs: 300, streamGraceMs: 200 });
+		const r = await runProcess([SH, "-c", "echo partial; sleep 6 & wait"], { cwd: CWD, env: {}, timeoutMs: 1_500, streamGraceMs: 200 });
 		expect(r.timedOut).toBe(true);
 		expect(r.stdout).toContain("partial");
-		expect(Date.now() - start).toBeLessThan(2_500);
+		expect(Date.now() - start).toBeLessThan(4_500);
 	});
 
 	test("a process that ignores SIGTERM is escalated to SIGKILL", async () => {
 		const start = Date.now();
-		const r = await runProcess(["/bin/sh", "-c", "trap '' TERM; exec sleep 5"], { cwd: CWD, env: {}, timeoutMs: 200, killGraceMs: 200, streamGraceMs: 200 });
+		const r = await runProcess([SH, "-c", "trap '' TERM; exec sleep 5"], { cwd: CWD, env: {}, timeoutMs: 200, killGraceMs: 200, streamGraceMs: 200 });
 		expect(r.timedOut).toBe(true);
-		expect(r.signal).toBe("SIGKILL");
+		// Windows has no signal a process can ignore: the first kill ends it.
+		expect(r.signal).toBe(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
 		expect(Date.now() - start).toBeLessThan(2_500);
 	});
 });
@@ -165,7 +166,7 @@ describe("duration helpers", () => {
 describe("resolveOmp picks the omp the README says the bench uses", () => {
 	function exe(dir: string, name = "omp"): string {
 		mkdirSync(dir, { recursive: true });
-		const path = join(dir, name);
+		const path = join(dir, exeName(name));
 		writeFileSync(path, "#!/bin/sh\nexit 0\n");
 		chmodSync(path, 0o755);
 		return path;
@@ -180,14 +181,14 @@ describe("resolveOmp picks the omp the README says the bench uses", () => {
 	test("the omp installed on the machine wins over the repo's devDependency shim, whichever comes first on PATH", () => {
 		const { repo, shimDir, shim, installedDir } = layout();
 		const installed = exe(installedDir);
-		expect(resolveOmp({ PATH: `${shimDir}:${installedDir}:/usr/bin` }, repo)).toEqual({ path: installed, source: "PATH" });
-		expect(resolveOmp({ PATH: `${installedDir}:${shimDir}` }, repo)).toEqual({ path: installed, source: "PATH" });
+		expect(resolveOmp({ PATH: [shimDir, installedDir, "/usr/bin"].join(delimiter) }, repo)).toEqual({ path: installed, source: "PATH" });
+		expect(resolveOmp({ PATH: [installedDir, shimDir].join(delimiter) }, repo)).toEqual({ path: installed, source: "PATH" });
 		expect(shim).not.toBe(installed);
 	});
 
 	test("with no other omp on PATH the devDependency shim is used, and said to be", () => {
 		const { repo, shimDir, shim } = layout();
-		expect(resolveOmp({ PATH: `${shimDir}:/usr/bin` }, repo)).toEqual({ path: shim, source: "dev-dependency" });
+		expect(resolveOmp({ PATH: [shimDir, "/usr/bin"].join(delimiter) }, repo)).toEqual({ path: shim, source: "dev-dependency" });
 	});
 
 	test("a shim reached through a symlinked node_modules is still recognised", () => {
@@ -197,20 +198,20 @@ describe("resolveOmp picks the omp the README says the bench uses", () => {
 		mkdirSync(linked, { recursive: true });
 		symlinkSync(join(root, "store"), join(linked, "node_modules"));
 		const installed = exe(installedDir);
-		expect(resolveOmp({ PATH: `${join(linked, "node_modules", ".bin")}:${installedDir}` }, linked)).toEqual({ path: installed, source: "PATH" });
+		expect(resolveOmp({ PATH: [join(linked, "node_modules", ".bin"), installedDir].join(delimiter) }, linked)).toEqual({ path: installed, source: "PATH" });
 	});
 
 	test("OMP_BIN names the omp explicitly, by path or by name", () => {
 		const { repo, shimDir, installedDir } = layout();
 		const chosen = exe(join(installedDir, "pinned"), "omp-next");
 		expect(resolveOmp({ PATH: shimDir, OMP_BIN: chosen }, repo)).toEqual({ path: chosen, source: "OMP_BIN" });
-		expect(resolveOmp({ PATH: `${join(installedDir, "pinned")}:${shimDir}`, OMP_BIN: "omp-next" }, repo)).toEqual({ path: chosen, source: "OMP_BIN" });
+		expect(resolveOmp({ PATH: [join(installedDir, "pinned"), shimDir].join(delimiter), OMP_BIN: "omp-next" }, repo)).toEqual({ path: chosen, source: "OMP_BIN" });
 	});
 
 	test("an OMP_BIN that does not exist, and no omp anywhere, resolve to nothing instead of falling back silently", () => {
 		const { repo, shimDir } = layout();
 		expect(resolveOmp({ PATH: shimDir, OMP_BIN: "/nonexistent/omp" }, repo)).toBeNull();
-		expect(resolveOmp({ PATH: "/usr/bin:/bin" }, repo)).toBeNull();
+		expect(resolveOmp({ PATH: ["/usr/bin", "/bin"].join(delimiter) }, repo)).toBeNull();
 		expect(resolveOmp({}, repo)).toBeNull();
 	});
 });

@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { applyEnvOverrides, DEFAULT_CONFIG, mergeConfig } from "../src/config";
@@ -196,7 +196,7 @@ export async function discoverTasks(filter?: string[], tasksDir: string = join(i
 	const out: TaskEntry[] = [];
 	for (const id of available.filter((id) => !filter || filter.includes(id))) {
 		const dir = join(tasksDir, id);
-		const spec = await Bun.file(join(dir, "task.json")).json();
+		const spec = JSON.parse(await readFile(join(dir, "task.json"), "utf8"));
 		out.push({ id, dir, spec });
 	}
 	return out;
@@ -359,7 +359,8 @@ export function formatCommand(env: Record<string, string>, argv: string[]): stri
 async function sourceTypesafeApiKey(): Promise<ApiKeyResolution> {
 	let fileText: string | undefined;
 	try {
-		fileText = await Bun.file(join(homedir(), ".config", "agent-secrets.env")).text();
+		// Not Bun.file, see readGlobalConfig.
+		fileText = await readFile(join(homedir(), ".config", "agent-secrets.env"), "utf8");
 	} catch {
 		// no secrets file; fall through to the environment
 	}
@@ -464,7 +465,7 @@ export async function deriveNoteAndTelemetryFields(runDir: string, stdoutForUsag
 	let stdoutText = stdoutForUsageFallback;
 	if (stdoutText === undefined) {
 		try {
-			stdoutText = await Bun.file(join(runDir, "stdout.log")).text();
+			stdoutText = await readFile(join(runDir, "stdout.log"), "utf8");
 		} catch {
 			stdoutText = "";
 		}
@@ -761,7 +762,7 @@ function expectedForRow(row: Record<string, unknown>): ExpectedCell | null {
  */
 async function regradeResultsDir(resultsDir: string): Promise<{ total: number; regraded: number; nowSuccessful: number; telemetryRefreshed: number }> {
 	const runsPath = join(resultsDir, "runs.jsonl");
-	const lines = (await Bun.file(runsPath).text()).split("\n").map((l) => l.trim());
+	const lines = (await readFile(runsPath, "utf8")).split("\n").map((l) => l.trim());
 	let total = 0;
 	let regraded = 0;
 	let nowSuccessful = 0;

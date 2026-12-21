@@ -451,7 +451,8 @@ describe("repo layout and git config", () => {
 		const hook = join(scratch, `fsmonitor-${repoCounter}.sh`);
 		writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`);
 		chmodSync(hook, 0o755);
-		git(dir, "config", "core.fsmonitor", hook);
+		// git hands the value to sh, which would eat a Windows path's backslashes.
+		git(dir, "config", "core.fsmonitor", hook.replaceAll("\\", "/"));
 		// Sanity: plain git does run it, so the assertion below is meaningful.
 		git(dir, "status", "--porcelain");
 		expect(existsSync(marker)).toBe(true);

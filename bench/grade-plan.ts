@@ -413,7 +413,7 @@ export async function callJudgeValidated(
 // ---- gradePlan ---------------------------------------------------------------------
 
 export async function gradePlan(runDir: string, taskDir: string): Promise<PlanGrade> {
-	const task = await Bun.file(join(taskDir, "task.json")).json();
+	const task = JSON.parse(await readFile(join(taskDir, "task.json"), "utf8"));
 	const planPath = await findNewestPlan(runDir);
 	if (!planPath) return emptyPlanGrade();
 	const planText = await readFile(planPath, "utf8");

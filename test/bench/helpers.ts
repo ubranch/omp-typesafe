@@ -1,6 +1,6 @@
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 /** Shared scaffolding for the bench-runner tests: temp dirs, a fake `omp`, and a subprocess runner for bench/run.ts. */
 
@@ -18,14 +18,41 @@ export function cleanupTmp(): void {
 	for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 }
 
-/** A `#!/usr/bin/env bun` shim that runs `script` (a file next to this one) with the caller's argv and env. */
-function writeShim(dir: string, name: string, script: string): string {
+/** The file name an executable called `name` needs to be found on PATH. */
+export const exeName = (name: string): string => (process.platform === "win32" ? `${name}.exe` : name);
+
+/** The POSIX shell; on Windows the one that comes with git, which has to be on PATH. */
+export const SH = Bun.which("sh") ?? "/bin/sh";
+
+/** Windows only: the executable already compiled for a shim source, so a file compiles each source once. */
+const compiledShims = new Map<string, string>();
+
+/** An executable called `name` that runs `source` (TypeScript) with the caller's argv and env. */
+export function writeShim(dir: string, name: string, source: string): string {
 	mkdirSync(dir, { recursive: true });
-	const path = join(dir, name);
-	writeFileSync(path, `#!/usr/bin/env bun\nawait import(${JSON.stringify(join(import.meta.dir, script))});\n`);
-	chmodSync(path, 0o755);
+	const path = join(dir, exeName(name));
+	if (process.platform !== "win32") {
+		writeFileSync(path, `#!/usr/bin/env bun\n${source}`);
+		chmodSync(path, 0o755);
+		return path;
+	}
+	// Windows does not run `#!` scripts, and a .cmd file mangles arguments that hold quotes or newlines.
+	let exe = compiledShims.get(source);
+	if (exe === undefined || !existsSync(exe)) {
+		const build = makeTmp("shim");
+		const entry = join(build, "shim.ts");
+		exe = join(build, "shim.exe");
+		writeFileSync(entry, source);
+		const r = Bun.spawnSync([process.execPath, "build", "--compile", entry, "--outfile", exe], { stdout: "pipe", stderr: "pipe" });
+		if (r.exitCode !== 0) throw new Error(`compiling the ${name} shim: ${r.stderr.toString()}`);
+		compiledShims.set(source, exe);
+	}
+	linkSync(exe, path);
 	return path;
 }
+
+/** Shim source that runs `script`, a file next to this one. */
+const importing = (script: string): string => `await import(${JSON.stringify(join(import.meta.dir, script))});\n`;
 
 /**
  * A fake `omp` that leaves behind what a real run would: the extension's TYPESAFE_BENCH_LOG dump (when given
@@ -33,12 +60,12 @@ function writeShim(dir: string, name: string, script: string): string {
  * env variables documented in fake-omp.ts.
  */
 export function writeFakeOmp(dir: string): string {
-	return writeShim(dir, "omp", "fake-omp.ts");
+	return writeShim(dir, "omp", importing("fake-omp.ts"));
 }
 
 /** A fake `claude` standing in for the plan judge (see fake-claude.ts). */
 export function writeFakeClaude(dir: string): string {
-	return writeShim(dir, "claude", "fake-claude.ts");
+	return writeShim(dir, "claude", importing("fake-claude.ts"));
 }
 
 export interface FakeJevRequest {
@@ -104,8 +131,10 @@ export function makeHome(opts: { secrets?: string } = {}): string {
 /** A PATH holding only `bun` (plus system dirs) and, optionally, a fake-omp dir first: a real omp elsewhere can never be found. */
 export function makePath(fakeBin?: string): string {
 	const binDir = makeTmp("bin");
-	symlinkSync(process.execPath, join(binDir, "bun"));
-	return [fakeBin, binDir, "/usr/bin", "/bin"].filter(Boolean).join(":");
+	symlinkSync(process.execPath, join(binDir, exeName("bun")));
+	// Windows has no system dir with git in it: take git's own, not the PATH entry, which a real omp may share.
+	const system = process.platform === "win32" ? [join(Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim(), "..", "..", "bin")] : ["/usr/bin", "/bin"];
+	return [fakeBin, binDir, ...system].filter(Boolean).join(delimiter);
 }
 
 /**
@@ -114,7 +143,7 @@ export function makePath(fakeBin?: string): string {
  */
 export function makeRepoCopy(): string {
 	const dir = makeTmp("repo-copy");
-	for (const entry of ["bench", "src"]) cpSync(join(REPO, entry), join(dir, entry), { recursive: true, filter: (path) => !path.includes(`${join(REPO, "bench")}/results`) });
+	for (const entry of ["bench", "src"]) cpSync(join(REPO, entry), join(dir, entry), { recursive: true, filter: (path) => !path.includes(join(REPO, "bench", "results")) });
 	for (const file of ["package.json", "tsconfig.json", "bun.lock"]) if (existsSync(join(REPO, file))) copyFileSync(join(REPO, file), join(dir, file));
 	writeFileSync(join(dir, ".gitignore"), "node_modules/\nbench/results/\n");
 	// A real node_modules directory (so a test can add its own `.bin`), holding links to every installed package.
@@ -143,9 +172,10 @@ export interface BenchRun {
 export async function runBenchScript(script: string, args: string[], opts: { home: string; fakeBin?: string; env?: Record<string, string>; cwd?: string; repo?: string }): Promise<BenchRun> {
 	const env: Record<string, string> = {};
 	for (const [k, v] of Object.entries(process.env)) {
-		if (v !== undefined && !k.startsWith("TYPESAFE_") && !k.startsWith("FAKE_OMP_")) env[k] = v;
+		if (v !== undefined && !k.startsWith("TYPESAFE_") && !k.startsWith("FAKE_OMP_") && k.toUpperCase() !== "PATH") env[k] = v;
 	}
 	env.HOME = opts.home;
+	env.USERPROFILE = opts.home; // what os.homedir() reads on Windows
 	env.PATH = makePath(opts.fakeBin);
 	Object.assign(env, opts.env);
 	const repo = opts.repo ?? REPO;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, rm } from "node:fs/promises";
+import { cp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DIFF_FLAGS } from "../../src/evidence";
 
@@ -104,7 +104,7 @@ export async function gitProvenance(repoRoot: string, paths: string[]): Promise<
 	for (const file of listed.stdout.split("\0").filter((f) => f.length > 0).sort()) {
 		let bytes: Uint8Array;
 		try {
-			bytes = new Uint8Array(await Bun.file(join(repoRoot, file)).arrayBuffer());
+			bytes = await readFile(join(repoRoot, file)); // not Bun.file, see readGlobalConfig
 		} catch {
 			bytes = new Uint8Array(); // vanished or unreadable: its name alone still counts
 		}

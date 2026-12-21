@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { EXTENSION_ENTRY } from "../../bench/run";
 import { renderProvenanceWarnings } from "../../bench/report";
-import { cleanupTmp, makeHome, makePath, makeRepoCopy, makeTmp, REPO, runBench, writeFakeOmp } from "./helpers";
+import { cleanupTmp, exeName, makeHome, makePath, makeRepoCopy, makeTmp, REPO, runBench, SH, writeFakeOmp, writeShim } from "./helpers";
 
 afterAll(cleanupTmp);
 
@@ -65,7 +65,7 @@ describe("--dry-run prints commands and touches nothing (bench_ci-dry-run-writes
 		const line = dry.stdout.split("\n").find((l) => l.includes(" omp "));
 		expect(line).toBeDefined();
 		const log = join(makeTmp("log"), "log.jsonl");
-		const proc = Bun.spawn(["/bin/sh", "-c", line!], { env: { PATH: makePath(bin), HOME: home, FAKE_OMP_LOG: log, FAKE_OMP_SLEEP_MS: "0" }, stdout: "pipe", stderr: "pipe" });
+		const proc = Bun.spawn([SH, "-c", line!], { env: { PATH: makePath(bin), HOME: home, FAKE_OMP_LOG: log, FAKE_OMP_SLEEP_MS: "0" }, stdout: "pipe", stderr: "pipe" });
 		const [stderr] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
 		// With double-quoted JSON.stringify output, `fetchUser` ran as command substitution: "fetchUser: command not found".
 		expect(stderr).not.toContain("command not found");
@@ -241,10 +241,7 @@ describe("the omp that is measured is resolved, not looked up by name", () => {
 	function repoWithShim(): { repo: string; shimDir: string } {
 		const repo = makeRepoCopy();
 		const shimDir = join(repo, "node_modules", ".bin");
-		mkdirSync(shimDir, { recursive: true });
-		const shim = join(shimDir, "omp");
-		writeFileSync(shim, "#!/bin/sh\necho omp/9.9.9-devdependency\nexit 9\n");
-		chmodSync(shim, 0o755);
+		writeShim(shimDir, "omp", 'console.log("omp/9.9.9-devdependency");\nprocess.exit(9);\n');
 		return { repo, shimDir };
 	}
 
@@ -253,11 +250,11 @@ describe("the omp that is measured is resolved, not looked up by name", () => {
 		const installed = fakeBin();
 		const results = makeTmp("res");
 		const log = join(makeTmp("log"), "log.jsonl");
-		const r = await runBench([...base(results), "--roles", "off"], { home: makeHome(), fakeBin: `${shimDir}:${installed}`, repo, env: { FAKE_OMP_LOG: log, FAKE_OMP_SLEEP_MS: "0" } });
+		const r = await runBench([...base(results), "--roles", "off"], { home: makeHome(), fakeBin: [shimDir, installed].join(delimiter), repo, env: { FAKE_OMP_LOG: log, FAKE_OMP_SLEEP_MS: "0" } });
 		expect(r.code).toBe(0);
 		expect(r.stdout).toContain("omp/0.0.0-fake");
 		const meta = JSON.parse(readFileSync(join(runDirOf(results), "run-meta.json"), "utf8"));
-		expect(meta).toMatchObject({ ompVersion: "omp/0.0.0-fake", ompPath: join(installed, "omp"), ompSource: "PATH" });
+		expect(meta).toMatchObject({ ompVersion: "omp/0.0.0-fake", ompPath: join(installed, exeName("omp")), ompSource: "PATH" });
 		expect(readLog(log)).toHaveLength(1);
 		expect(readRows(runDirOf(results))[0]).toMatchObject({ exitCode: 0, infraFailure: false });
 	}, T);
@@ -269,7 +266,7 @@ describe("the omp that is measured is resolved, not looked up by name", () => {
 		const r = await runBench([...base(results), "--roles", "off"], { home: makeHome(), fakeBin: shimDir, repo, env: { OMP_BIN: join(chosen, "omp"), FAKE_OMP_SLEEP_MS: "0" } });
 		expect(r.code).toBe(0);
 		const meta = JSON.parse(readFileSync(join(runDirOf(results), "run-meta.json"), "utf8"));
-		expect(meta).toMatchObject({ ompVersion: "omp/0.0.0-fake", ompPath: join(chosen, "omp"), ompSource: "OMP_BIN" });
+		expect(meta).toMatchObject({ ompVersion: "omp/0.0.0-fake", ompPath: join(chosen, exeName("omp")), ompSource: "OMP_BIN" });
 	}, T);
 
 	test("an OMP_BIN that is not there aborts before any cell", async () => {
@@ -361,8 +358,19 @@ describe("one failing cell does not take down the matrix", () => {
 		expect(realGit).not.toBeNull();
 		// The first `git commit` (a fixture's seed commit) fails; every other git call is real.
 		const mark = join(makeTmp("mark"), "failed-once");
-		writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do\n\tif [ "$a" = commit ] && mkdir "${mark}" 2>/dev/null; then echo "boom: simulated git failure" >&2; exit 1; fi\ndone\nexec ${realGit} "$@"\n`);
-		chmodSync(join(bin, "git"), 0o755);
+		writeShim(
+			bin,
+			"git",
+			`import { mkdirSync } from "node:fs";
+const args = process.argv.slice(2);
+const first = () => { try { mkdirSync(${JSON.stringify(mark)}); return true; } catch { return false; } };
+if (args.includes("commit") && first()) {
+	console.error("boom: simulated git failure");
+	process.exit(1);
+}
+process.exit(Bun.spawnSync([${JSON.stringify(realGit)}, ...args], { stdio: ["inherit", "inherit", "inherit"] }).exitCode);
+`,
+		);
 
 		const results = makeTmp("res");
 		const r = await runBench(["--reps", "3", "--tasks", "rename-callsite", "--types", "exec", "--roles", "off", "--concurrency", "1", "--results-dir", results], { home, fakeBin: bin, env: { FAKE_OMP_SLEEP_MS: "0" } });
@@ -382,6 +390,12 @@ describe("one failing cell does not take down the matrix", () => {
 		expect(JSON.parse(regrade.stdout)).toMatchObject({ total: 2, regraded: 2 });
 		const after = readRows(runDir);
 		expect(after.filter((x) => x.infraReasons.includes("cell_exception"))).toHaveLength(1);
+	}, T);
+
+	test("--regrade of a directory with no runs.jsonl fails instead of exiting clean", async () => {
+		const r = await runBench(["--regrade", makeTmp("empty")], { home: makeHome() });
+		expect(r.code).toBe(1);
+		expect(r.stderr).toContain("ENOENT");
 	}, T);
 
 	test("--regrade recomputes infrastructure flags for rows written before they existed", async () => {

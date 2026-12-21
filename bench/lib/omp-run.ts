@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 export interface OmpRunResult {
 	exitCode: number | null;
@@ -154,8 +154,8 @@ export function resolveOmp(env: Record<string, string | undefined>, repoRoot: st
 		return found ? { path: found, source: "OMP_BIN" } : null;
 	}
 	const shimDir = realOrSelf(join(repoRoot, "node_modules", ".bin"));
-	const dirs = PATH.split(":").filter((d) => d.length > 0);
-	const installed = Bun.which("omp", { PATH: dirs.filter((d) => realOrSelf(d) !== shimDir).join(":") });
+	const dirs = PATH.split(delimiter).filter((d) => d.length > 0);
+	const installed = Bun.which("omp", { PATH: dirs.filter((d) => realOrSelf(d) !== shimDir).join(delimiter) });
 	if (installed) return { path: installed, source: "PATH" };
 	const shim = Bun.which("omp", { PATH });
 	return shim ? { path: shim, source: "dev-dependency" } : null;

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -55,5 +56,6 @@ export function parseGlobalConfig(text: string, source: string = GLOBAL_CONFIG_P
 }
 
 export async function readGlobalConfig(path: string = GLOBAL_CONFIG_PATH): Promise<GlobalConfig> {
-	return parseGlobalConfig(await Bun.file(path).text(), path);
+	// Not Bun.file: on Windows, bun 1.4 exits silently with code 0 while a read of a missing file is pending.
+	return parseGlobalConfig(await readFile(path, "utf8"), path);
 }
