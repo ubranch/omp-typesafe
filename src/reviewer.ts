@@ -1,11 +1,12 @@
 import type { EntryType, Questions } from "@typesafe-ai/sdk";
-import { apiKeyPresent, ask, describeError, choice, noul, score } from "./client";
+import { redactText } from "./security";
+import { apiKeyPresent, prepareAsk, describeError, choice, noul, score } from "./client";
 import type { AskResult, WireAnswer } from "./client";
 import { getConfig } from "./config";
 import type { TypesafeRole } from "./config";
 import { planModeActive, scanBranch } from "./branch";
 import type { EntryView } from "./branch";
-import { cap, EDIT_TOOLS, escapeAttr, fmt2, inputPaths, isRecord } from "./text";
+import { cap, EDIT_TOOLS, escapeAttr, fmt2, inputPaths, isRecord, stringifyInput } from "./text";
 import { formatEvidenceAttribute } from "./evidence";
 import type { Evidence } from "./evidence";
 
@@ -554,7 +555,8 @@ interface Route {
 	downgrade: DowngradeReason | null;
 }
 
-function routeDelivery(kind: ReviewKind, severity: Severity, entries: EntryView[], ctx: CtxLike, lowConfidence: boolean): Route {
+function routeDelivery(kind: ReviewKind, severity: Severity, entries: EntryView[], ctx: CtxLike, lowConfidence: boolean, role: TypesafeRole): Route {
+	if (role === "advisory") return { channel: "nextTurn", triggerTurn: false, downgrade: null };
 	const quiet = kind === "action" ? "aside" : "nextTurn";
 	let channel: Route["channel"];
 	let triggerTurn = false;
@@ -693,7 +695,7 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 	const stateSummary: Record<string, string> = {};
 	for (const [key, value] of Object.entries(state)) {
 		if (typeof value === "string") stateSummary[key] = `${value.length} chars`;
-		else stateSummary[key] = cap(JSON.stringify(value) ?? "object", 80);
+		else stateSummary[key] = stringifyInput(value, 80);
 	}
 	const blank = { stateSummary, role, ...(toolCallId ? { toolCallId } : {}), ...(failed ? { failed } : {}) };
 	try {
@@ -703,8 +705,9 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 			return { severity: "none", decision: "suppressed", reason: "no_api_key" };
 		}
 		const battery = buildBattery(kind, role, { failed });
-		// Reuse only the complete paid input, never a target or a finding: changed evidence can escalate.
-		const requestKey = JSON.stringify([getConfig().model, role, state, battery.questions]);
+		// One preparation supplies both the complete sanitized identity and the private paid payload.
+		const prepared = prepareAsk(state as EntryType, battery.questions, { timeoutMs: cfg.timeoutMs, maxRetries: 0 });
+		const requestKey = JSON.stringify([role, prepared.key]);
 		let pending = reviewRequests.get(requestKey);
 		const reused = pending !== undefined;
 		if (!pending) {
@@ -714,11 +717,15 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 				record(pi, kind, { severity: "none", decision: "suppressed", reason: budget, ...blank }, { inputTokens: 0, outputTokens: 0 });
 				return { severity: "none", decision: "suppressed", reason: budget };
 			}
-			// `state` is assembled from strings, arrays and JSON-safe objects; the SDK wants its JSON-value type.
-			pending = ask(state as EntryType, battery.questions, { timeoutMs: cfg.timeoutMs, maxRetries: 0 });
+			pending = prepared.dispatch();
 			reviewRequests.set(requestKey, pending);
 			const request = pending;
-			void request.catch(() => {
+			void request.then(() => {
+				const paidKey = prepared.dispatchedKey;
+				if (paidKey !== undefined && JSON.stringify([role, paidKey]) !== requestKey && reviewRequests.get(requestKey) === request) {
+					reviewRequests.delete(requestKey);
+				}
+			}, () => {
 				if (reviewRequests.get(requestKey) === request) reviewRequests.delete(requestKey);
 			});
 		}
@@ -738,7 +745,7 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 		const defectAnswer = answers[battery.defectKey] as WireAnswer | undefined;
 		const rawDefect = typeof defectAnswer?.choice === "string" ? defectAnswer.choice : "unclassified";
 		const defectConfidence = numField(defectAnswer, "confidence");
-		const defect = rawDefect !== "none" && defectConfidence !== null && defectConfidence >= 0.5 ? rawDefect : "unclassified";
+		const defect = redactText(rawDefect !== "none" && defectConfidence !== null && defectConfidence >= 0.5 ? rawDefect : "unclassified");
 		const severityConfidence = numField(severityAnswer, "confidence");
 		const scores: Record<string, number> = { severity: sevScore };
 		for (const f of fired) scores[f.id] = f.value;
@@ -779,7 +786,7 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 
 		const inline = opts.inline === true && kind === "action" && finalSeverity !== "blocker";
 		const lowConfidence = severityConfidence !== null && severityConfidence < cfg.steerMinConfidence;
-		const routed = inline ? null : routeDelivery(kind, finalSeverity, scanBranch(ctx.sessionManager?.getBranch?.()), ctx, lowConfidence);
+		const routed = inline ? null : routeDelivery(kind, finalSeverity, scanBranch(ctx.sessionManager?.getBranch?.()), ctx, lowConfidence, role);
 		const downgraded = routed !== null && routed.downgrade !== null;
 
 		// Severity-aware dedupe on the semantic content (target + which questions fired), not the exact text:
@@ -807,7 +814,12 @@ export async function review(pi: PiLike, kind: ReviewKind, state: Record<string,
 		if (routed) {
 			const options: Record<string, unknown> = { deliverAs: routed.channel };
 			if (routed.triggerTurn) options.triggerTurn = true;
-			dispatch(pi, { customType: role === "advisory" ? "ai.typesafe.advisory" : "ai.typesafe.adversary", content: note, display: true, attribution: "agent" }, options);
+			dispatch(pi, { customType: role === "advisory" ? "ai.typesafe.advisory" : "ai.typesafe.adversary", content: redactText(note), display: true, attribution: "agent" }, options);
+			if (role === "advisory") {
+				const queued = `TypeSafe advisory ${finalSeverity} queued for next user prompt`;
+				if (ctx.hasUI === true && ctx.ui) ctx.ui.notify(queued, "info");
+				else pi.logger?.info?.(`[typesafe] ${queued}`);
+			}
 		}
 		// History, budgets and immunity update only once the host call did not throw.
 		pushNote({ key: semanticKeyValue, sev: semanticSev, downgraded });

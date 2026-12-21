@@ -1,4 +1,5 @@
 import { mock } from "bun:test";
+import type { prepareAsk as PrepareAsk } from "../../src/client";
 
 /**
  * Controllable stand-in for src/client.ts, shared by the bench tests so no test
@@ -22,6 +23,20 @@ export const clientMock = {
 	respond: (_call: AskCall): Answers | Promise<Answers> => ({}),
 };
 
+// Static imports cannot isolate real preparation from Bun's process-global client mock.
+const preparationClientPath = "../../src/client.ts?request-preparation";
+const { prepareAsk: realPrepareAsk } = await import(preparationClientPath) as { prepareAsk: typeof PrepareAsk };
+
+const mockAsk = async (state: unknown, questions: AskCall["questions"], opts: Record<string, unknown>) => {
+	const call: AskCall = { state, questions, opts };
+	clientMock.calls.push(call);
+	const answers = await clientMock.respond(call);
+	return {
+		result: { model: "jev-test", answers, usage: { input_tokens: 10, output_tokens: 0 } },
+		requestId: "test-request",
+	};
+};
+
 export function resetClientMock(): void {
 	clientMock.apiKey = true;
 	clientMock.calls = [];
@@ -35,14 +50,14 @@ export function noulAnswer(p: number): { type: string; noul: number; confidence:
 export function installClientMock(): void {
 	mock.module("../../src/client", () => ({
 		apiKeyPresent: () => clientMock.apiKey,
-		ask: async (state: unknown, questions: AskCall["questions"], opts: Record<string, unknown>) => {
-			const call: AskCall = { state, questions, opts };
-			clientMock.calls.push(call);
-			const answers = await clientMock.respond(call);
-			return {
-				result: { model: "jev-test", answers, usage: { input_tokens: 10, output_tokens: 0 } },
-				requestId: "test-request",
-			};
+		ask: mockAsk,
+		prepareAsk: (state: unknown, questions: AskCall["questions"], opts: Record<string, unknown> = {}) => {
+			const request = realPrepareAsk(
+				state as Parameters<typeof realPrepareAsk>[0],
+				questions as Parameters<typeof realPrepareAsk>[1],
+				opts,
+			);
+			return { key: request.key, dispatch: () => mockAsk(state, questions, opts) };
 		},
 		describeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 		// The rest of src/client.ts's surface. The registration is process-wide and the extension (src/index.ts) imports

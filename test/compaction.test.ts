@@ -6,6 +6,7 @@ import { compact, questionsFor, resolveOptions } from "../src/vendor/fast-jev/co
 import { collectToolCalls, estimateTokens, fitState } from "../src/vendor/fast-jev/state";
 import type { JevAnswer, JevCacheKeys, JevQuestions, JevResponse, JevState, Message } from "../src/vendor/fast-jev/types";
 import type { OmpMessage, SignalAsker } from "../src/compaction";
+import type { prepareAsk as PrepareAsk } from "../src/client";
 
 /**
  * compaction.ts tests, ported from jerryfane/omp-jev-compaction (vitest) plus regressions for this port.
@@ -15,12 +16,25 @@ import type { OmpMessage, SignalAsker } from "../src/compaction";
 
 const askCalls: { state: unknown; questions: Record<string, unknown>; opts: Record<string, unknown> }[] = [];
 let clientAnswers: Record<string, { type: string; [key: string]: unknown }> = {};
+// Static imports cannot isolate real preparation from Bun's process-global client mock.
+const preparationClientPath = "../src/client.ts?request-preparation";
+const { prepareAsk: realPrepareAsk } = await import(preparationClientPath) as { prepareAsk: typeof PrepareAsk };
+
+const mockAsk = async (state: unknown, questions: Record<string, unknown>, opts: Record<string, unknown> = {}) => {
+	askCalls.push({ state, questions, opts });
+	return { result: { model: "jev-test", answers: clientAnswers, usage: { input_tokens: 10, output_tokens: 0 } }, requestId: "req-1" };
+};
 
 mock.module("../src/client", () => ({
 	apiKeyPresent: () => true,
-	ask: async (state: unknown, questions: Record<string, unknown>, opts: Record<string, unknown> = {}) => {
-		askCalls.push({ state, questions, opts });
-		return { result: { model: "jev-test", answers: clientAnswers, usage: { input_tokens: 10, output_tokens: 0 } }, requestId: "req-1" };
+	ask: mockAsk,
+	prepareAsk: (state: unknown, questions: Record<string, unknown>, opts: Record<string, unknown> = {}) => {
+		const request = realPrepareAsk(
+			state as Parameters<typeof realPrepareAsk>[0],
+			questions as Parameters<typeof realPrepareAsk>[1],
+			opts,
+		);
+		return { key: request.key, dispatch: () => mockAsk(state, questions, opts) };
 	},
 	describeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 	noul: (instructions: string, opts?: Record<string, unknown>) => ({ type: "noul", instructions, ...opts }),
@@ -51,6 +65,56 @@ const {
 	spillPayload,
 	transcriptChars,
 } = await import("../src/compaction");
+
+test("compaction scoring omits sensitive inputs and redacts current credentials before shrinking history", async () => {
+	const envName = "TYPESAFE_COMPACTION_FIXTURE_SECRET";
+	const saved = process.env[envName];
+	const secret = `fixtureCredential-${"c8R3".repeat(120)}`;
+	const payload = "privateSensitivePayloadFixture";
+	try {
+		process.env[envName] = secret;
+		const source: OmpMessage[] = [
+			{ role: "user", content: `Review ordinary.ts ${"a".repeat(450)} ${secret}` },
+			asstWithCall("sensitive", "write", { path: ".env", content: payload }),
+			{ role: "toolResult", toolCallId: "sensitive", toolName: "write", content: [{ type: "text", text: payload }] } as OmpMessage,
+			asstWithCall("ordinary", "write", { path: "ordinary.ts", content: `export const safe = 1; ${"b".repeat(900)} ${secret}` }),
+			{ role: "toolResult", toolCallId: "ordinary", toolName: "write", content: [{ type: "text", text: "ordinary file saved" }] } as OmpMessage,
+		];
+		const jev = countingAsker();
+		const reduce = createContextReducer(jev, { minChars: 0, preserveRecentMessages: 0, spill: { enabled: false } });
+		await reduce(source);
+		const outbound = JSON.stringify(jev.states);
+		for (const omitted of [payload, "fixtureCredential-", ".env"]) expect(outbound).not.toContain(omitted);
+		expect(outbound).toContain("ordinary.ts");
+		expect(outbound).toContain("export const safe = 1");
+		expect(outbound).toContain("[REDACTED]");
+		expect(JSON.stringify(source)).toContain(secret);
+		expect(JSON.stringify(source)).toContain(payload);
+	} finally {
+		if (saved === undefined) delete process.env[envName];
+		else process.env[envName] = saved;
+	}
+});
+
+test("compaction scoring masks optional formats before goal and input caps", async () => {
+	const jwt = `eyJ${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}`;
+	const slack = ["xoxb", "123456789012", "z".repeat(80)].join("-");
+	const passphrase = `unlistedPassphraseFixture${"s".repeat(200)}`;
+	const source: OmpMessage[] = [
+		{ role: "user", content: `Review ordinary.ts ${"a".repeat(450)} ${jwt}` },
+		{ role: "assistant", content: [{ type: "text", text: `ordinary summary ${"c".repeat(375)} ${slack}` }] },
+		asstWithCall("ordinary", "write", { path: "ordinary.ts", filler: "p".repeat(900), passphrase }),
+		{ role: "toolResult", toolCallId: "ordinary", toolName: "write", content: [{ type: "text", text: "ordinary file saved" }] } as OmpMessage,
+	];
+	const jev = countingAsker();
+	const reduce = createContextReducer(jev, { redact: true, minChars: 0, preserveRecentMessages: 0, spill: { enabled: false } });
+	await reduce(source);
+	const outbound = JSON.stringify(jev.states);
+	for (const fragment of ["eyJ", "xoxb-", "unlistedPassphraseFixture"]) expect(outbound).not.toContain(fragment);
+	expect(outbound).toContain("ordinary.ts");
+	expect(outbound).toContain("[REDACTED]");
+	for (const original of [jwt, slack, passphrase]) expect(JSON.stringify(source)).toContain(original);
+});
 
 // ---- scratch dirs -----------------------------------------------------------------------------
 
@@ -712,12 +776,14 @@ describe("the rewrite deadline", () => {
 		if (!(caught instanceof Error)) throw new Error("the reducer resolved instead of rejecting");
 		expect(caught.message).toContain("scoring did not finish within 50 ms");
 		expect(jev.calls).toBe(2);
+		expect(caching.asks).toBe(1);
 
 		// A fast pass re-asks only what the aborted pass never answered: the first window's
 		// answers arrived before the abort and are served from the cache, not re-asked.
 		jev.fast = true;
 		const out = (await reduce(source))!;
 		expect(jev.calls).toBe(3);
+		expect(caching.asks).toBe(2);
 		expect(caching.answered).toBe(2);
 		expect(new Set(jev.asked[2])).toEqual(new Set(["call_t1", "result_t1"]));
 		expect(resultTextOf(byCallId(out, "c1")!)).toContain("[fast-jev-compaction truncated");

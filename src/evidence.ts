@@ -1,4 +1,5 @@
 import { isAbsolute, posix, relative, sep } from "node:path";
+import { isSensitivePath, redactText, SAFE_GIT_PATHS } from "./security";
 import { cap, cleanedCap, firstLine, isRecord, redactSecrets, stripControl } from "./text";
 
 /**
@@ -46,7 +47,7 @@ const GENERATED_EXCLUDES = [
 	":(exclude)*.min.css",
 	":(exclude)*.map",
 ];
-const WHOLE_TREE = [".", ...GENERATED_EXCLUDES];
+const WHOLE_TREE = [...SAFE_GIT_PATHS, ...GENERATED_EXCLUDES];
 /**
  * omp-skills keeps a pipeline run's state (specs, the PRD, DAG state) under `.omp/pipeline`, in the repo it works on:
  * files the runner and the critic write and that are not the agent's changes. `top` and `glob` make the one pathspec
@@ -118,9 +119,9 @@ let commandsRunThisTurn: string[] = [];
 export function recordAction(toolName: string, detail?: ActionDetail): void {
 	if (toolName !== "bash" && toolName !== "eval") return;
 	let entry: string = toolName;
-	// Only the first line is kept, so only that much is ever cleaned, however large the script is.
+	// Dynamic credentials may span lines: redact them before keeping only the first line.
 	const clean = makeClean(detail?.redact);
-	const command = detail?.command ? firstLine(cleanedCap(detail.command.split("\n", 1)[0] ?? "", COMMAND_TEXT_MAX, clean), COMMAND_TEXT_MAX) : "";
+	const command = detail?.command ? firstLine(cleanedCap(redactText(detail.command).split("\n", 1)[0] ?? "", COMMAND_TEXT_MAX, clean), COMMAND_TEXT_MAX) : "";
 	if (command) entry += `: ${command}`;
 	if (detail?.isError !== undefined) entry += detail.isError ? " [failed]" : " [ok]";
 	commandsRunThisTurn.push(entry);
@@ -432,11 +433,11 @@ export async function collectEvidence(pi: ExecLike, cwd: string | undefined, opt
 	const status = statusOut === null ? null : parseStatus(statusOut, opts.excludePipeline);
 	if (!status) incomplete.push("status");
 
-	const focus = focusCandidates(opts.focusPaths, cwd, root, prefixLine).filter((f) => opts.excludePipeline !== true || !PIPELINE_STATE_PATH.test(f));
+	const focus = focusCandidates(opts.focusPaths, cwd, root, prefixLine).filter((f) => !isSensitivePath(f) && (opts.excludePipeline !== true || !PIPELINE_STATE_PATH.test(f)));
 	const [statRaw, namesRaw, scopedRaw] = await Promise.all([
 		probe(root, ["diff", base, "--stat", ...DIFF_FLAGS, "--", ...wholeTree]),
 		probe(root, ["diff", base, "--name-only", "-z", ...DIFF_FLAGS, "--", ...wholeTree]),
-		probe(root, ["diff", base, "-U0", ...DIFF_FLAGS, "--", ...(focus.length > 0 ? focus.map((f) => `:(literal)${f}`) : wholeTree)]),
+		probe(root, ["diff", base, "-U0", ...DIFF_FLAGS, "--", ...(focus.length > 0 ? [...focus.map((f) => `:(literal)${f}`), ...SAFE_GIT_PATHS.slice(1)] : wholeTree)]),
 	]);
 	// The action's own file scopes the removed-name probe; fall back to the whole tree when it shows nothing.
 	let zero = okOut(scopedRaw);
@@ -446,9 +447,9 @@ export async function collectEvidence(pi: ExecLike, cwd: string | undefined, opt
 	if (statOut === null) incomplete.push("diffStat");
 
 	const tracked = okOut(namesRaw);
-	const untracked = (status?.untracked ?? []).filter((f) => !GENERATED_FILE.test(f));
+	const untracked = (status?.untracked ?? []).filter((f) => !GENERATED_FILE.test(f) && !isSensitivePath(f));
 	const untrackedSet = new Set(untracked);
-	const changed = [...new Set([...(tracked === null ? [] : splitNul(tracked)), ...untracked])];
+	const changed = [...new Set([...(tracked === null ? [] : splitNul(tracked)), ...untracked])].filter((f) => !isSensitivePath(f));
 	const focusSet = new Set(focus);
 	const picks = [...changed.filter((f) => focusSet.has(f)), ...changed.filter((f) => !focusSet.has(f))].slice(0, MAX_DIFF_FILES);
 
@@ -491,6 +492,8 @@ export async function collectEvidence(pi: ExecLike, cwd: string | undefined, opt
 			const hits: string[] = [];
 			for (const line of out.split("\n")) {
 				if (hits.length >= MAX_GREP_HITS) break;
+				const location = /^(.+?):\d+:/.exec(line);
+				if (location === null || isSensitivePath(location[1])) continue;
 				const hit = cleanedCap(line, 200, clean).trim();
 				if (hit.length > 0) hits.push(hit);
 			}

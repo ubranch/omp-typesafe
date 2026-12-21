@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import type { prepareAsk as PrepareAsk } from "../src/client";
 
 /**
  * ambiguity.ts unit tests. src/client.ts is mocked exactly as in reviewer.test.ts so
@@ -16,17 +17,30 @@ let queuedAnswers: Record<string, QueuedAnswer> = {};
 let askShouldThrow = false;
 let lastAsk: { state: unknown; questions: Record<string, { type: string; criteria?: Record<string, unknown> }> } | null = null;
 let askCalls = 0;
+// Static imports cannot isolate real preparation from Bun's process-global client mock.
+const preparationClientPath = "../src/client.ts?request-preparation";
+const { prepareAsk: realPrepareAsk } = await import(preparationClientPath) as { prepareAsk: typeof PrepareAsk };
+
+const mockAsk = async (state: unknown, questions: unknown, _opts: unknown) => {
+	askCalls += 1;
+	lastAsk = { state, questions: questions as NonNullable<typeof lastAsk>["questions"] };
+	if (askShouldThrow) throw new Error("boom");
+	return {
+		result: { model: "jev-test", answers: queuedAnswers, usage: { input_tokens: 10, output_tokens: 0 } },
+		requestId: "test-request",
+	};
+};
 
 mock.module("../src/client", () => ({
 	apiKeyPresent: () => true,
-	ask: async (state: unknown, questions: unknown, _opts: unknown) => {
-		askCalls += 1;
-		lastAsk = { state, questions: questions as NonNullable<typeof lastAsk>["questions"] };
-		if (askShouldThrow) throw new Error("boom");
-		return {
-			result: { model: "jev-test", answers: queuedAnswers, usage: { input_tokens: 10, output_tokens: 0 } },
-			requestId: "test-request",
-		};
+	ask: mockAsk,
+	prepareAsk: (state: unknown, questions: unknown, opts: Parameters<typeof realPrepareAsk>[2] = {}) => {
+		const request = realPrepareAsk(
+			state as Parameters<typeof realPrepareAsk>[0],
+			questions as Parameters<typeof realPrepareAsk>[1],
+			opts,
+		);
+		return { key: request.key, dispatch: () => mockAsk(state, questions, opts) };
 	},
 	describeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 	noul: (instructions: string, opts?: { true?: string; false?: string }) => ({ type: "noul", instructions, ...opts }),

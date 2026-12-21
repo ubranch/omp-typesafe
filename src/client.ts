@@ -1,3 +1,4 @@
+import { RedactionContext, redactText, redactValue } from "./security";
 import {
 	APIConnectionError,
 	APIError,
@@ -25,7 +26,7 @@ let clientModel: string | null = null;
 let clientApiKey: string | undefined;
 let clientBaseURL: string | undefined;
 /** Account/endpoint-scoped: model changes must not bypass an insufficient-credit response. */
-let creditCooldown: { apiKey: string | undefined; baseURL: string | undefined; error: APIError; until: number } | null = null;
+const creditCooldowns = new Map<string | undefined, Map<string | undefined, { error: APIError; until: number }>>();
 let clientError: string | null = null;
 
 /** omp's extension logger: every method optional, extra args passed through. */
@@ -47,10 +48,10 @@ export function setClientLogger(logger: ClientLogger | undefined): void {
 }
 
 const routedLogger: Logger = {
-	debug: (message, ...args) => sdkLogger?.debug?.(`[typesafe sdk] ${message}`, ...args),
-	info: (message, ...args) => sdkLogger?.info?.(`[typesafe sdk] ${message}`, ...args),
-	warn: (message, ...args) => sdkLogger?.warn?.(`[typesafe sdk] ${message}`, ...args),
-	error: (message, ...args) => sdkLogger?.error?.(`[typesafe sdk] ${message}`, ...args),
+	debug: (message, ...args) => sdkLogger?.debug?.(`[typesafe sdk] ${redactText(message)}`, ...args.map((arg) => redactValue(arg))),
+	info: (message, ...args) => sdkLogger?.info?.(`[typesafe sdk] ${redactText(message)}`, ...args.map((arg) => redactValue(arg))),
+	warn: (message, ...args) => sdkLogger?.warn?.(`[typesafe sdk] ${redactText(message)}`, ...args.map((arg) => redactValue(arg))),
+	error: (message, ...args) => sdkLogger?.error?.(`[typesafe sdk] ${redactText(message)}`, ...args.map((arg) => redactValue(arg))),
 };
 
 export interface SessionUsage {
@@ -81,7 +82,7 @@ let stencilAuth: HostModelRegistry | undefined;
  * every request body (task text, diffs) into the terminal and an invalid value makes this throw.
  */
 export function getClient(stencilToken?: string): TypeSafeClient {
-	const model = getConfig().model;
+	const model = redactText(getConfig().model);
 	const apiKey = stencilToken ?? (process.env.TYPESAFE_API_KEY?.trim() || undefined);
 	const baseURL = stencilToken ? STENCIL_BASE_URL : (process.env.TYPESAFE_BASE_URL?.trim() || undefined)?.replace(/\/+$/, "");
 	if (client && clientModel === model && clientApiKey === apiKey && clientBaseURL === baseURL) return client;
@@ -113,7 +114,7 @@ export function resetClient(auth?: HostModelRegistry): void {
 	clientModel = null;
 	clientApiKey = undefined;
 	clientBaseURL = undefined;
-	creditCooldown = null;
+	creditCooldowns.clear();
 	clientError = null;
 	lastResolvedModel = null;
 }
@@ -195,6 +196,56 @@ export interface AskResult {
 	requestId: string | undefined;
 }
 
+export interface PreparedAsk {
+	/** Exact sanitized model, state and questions; evaluated only when a caller needs reuse identity. */
+	readonly key: string;
+	/** Identity of the last successful actual dispatch, not of a later changed environment. */
+	readonly dispatchedKey?: string;
+	/** The payload remains private so a caller cannot mutate it after the privacy boundary. */
+	dispatch(): Promise<AskResult>;
+}
+
+
+interface AskPayload {
+	model: string;
+	state: EntryType;
+	questions: Questions;
+}
+/** Prepare once for both exact judgment identity and SDK dispatch, without caching dynamic redaction rules. */
+export function prepareAsk(state: EntryType, questions: Questions, opts: AskOptions = {}): PreparedAsk {
+	const options = { ...opts };
+	if (options.signal?.aborted) throw new APIUserAbortError(undefined, { cause: options.signal.reason });
+	let context = new RedactionContext();
+	let payload: AskPayload = {
+		model: context.text(options.model || getConfig().model),
+		state: context.value(state) as EntryType,
+		questions: context.questions(questions) as Questions,
+	};
+	let successfulPayload: AskPayload | undefined;
+	const currentPayload = (): AskPayload => {
+		const current = new RedactionContext();
+		const model = current.text(options.model || getConfig().model);
+		if (!current.sameAs(context)) {
+			// Refresh the private snapshot; never resurrect a previously masked value.
+			payload = { model, state: current.value(payload.state) as EntryType, questions: current.questions(payload.questions) as Questions };
+			context = current;
+		} else if (model !== payload.model) {
+			payload = { ...payload, model };
+		}
+		return payload;
+	};
+	return {
+		get key() {
+			const current = currentPayload();
+			return JSON.stringify([current.model, current.state, current.questions]);
+		},
+		get dispatchedKey() {
+			return successfulPayload && JSON.stringify([successfulPayload.model, successfulPayload.state, successfulPayload.questions]);
+		},
+		dispatch: () => dispatchAsk(currentPayload, options, (paid) => { successfulPayload = paid; }),
+	};
+}
+
 /**
  * One systemOne call. `state` may be a string, object, or array.
  * Timeouts are per attempt; the whole call, retries included, is bounded by `budgetMs`. A budget
@@ -204,6 +255,14 @@ export async function ask(
 	state: EntryType,
 	questions: Questions,
 	opts: AskOptions = {},
+): Promise<AskResult> {
+	return prepareAsk(state, questions, opts).dispatch();
+}
+
+async function dispatchAsk(
+	currentPayload: () => AskPayload,
+	opts: AskOptions,
+	onSuccess: (payload: AskPayload) => void,
 ): Promise<AskResult> {
 	const timeoutMs = opts.timeoutMs ?? 10_000;
 	const maxRetries = opts.maxRetries ?? 0;
@@ -231,12 +290,17 @@ export async function ask(
 			const sdkClient = getClient(stencilToken);
 			const apiKey = clientApiKey;
 			const baseURL = clientBaseURL;
-			if (creditCooldown && creditCooldown.apiKey === apiKey && creditCooldown.baseURL === baseURL && Date.now() < creditCooldown.until) {
-				throw creditCooldown.error;
+			const now = Date.now();
+			for (const [key, endpoints] of creditCooldowns) {
+				for (const [url, cooldown] of endpoints) if (cooldown.until <= now) endpoints.delete(url);
+				if (endpoints.size === 0) creditCooldowns.delete(key);
 			}
+			const cooldown = creditCooldowns.get(apiKey)?.get(baseURL);
+			if (cooldown) throw cooldown.error;
 			try {
+				const payload = currentPayload();
 				const promise = sdkClient.systemOne(
-					{ state, questions, ...(opts.model ? { model: opts.model } : {}) },
+					payload,
 					{
 						timeout: timeoutMs,
 						retry: { maxRetries, maxRetryAfterMs: MAX_RETRY_WAIT_MS, httpStatuses: SDK_RETRY_STATUSES },
@@ -254,6 +318,7 @@ export async function ask(
 					// Spread into a fresh object literal so the answer fits the index signature.
 					answers[name] = { ...answer };
 				}
+				onSuccess(payload);
 				return {
 					result: {
 						model: data.model,
@@ -264,7 +329,12 @@ export async function ask(
 				};
 			} catch (err) {
 				if (err instanceof APIError && err.status === 402) {
-					creditCooldown = { apiKey, baseURL, error: err, until: Date.now() + 60_000 };
+					let endpoints = creditCooldowns.get(apiKey);
+					if (!endpoints) {
+						endpoints = new Map();
+						creditCooldowns.set(apiKey, endpoints);
+					}
+					endpoints.set(baseURL, { error: err, until: Date.now() + 60_000 });
 					throw err;
 				}
 				const wait = err instanceof RateLimitError ? (err.retryAfterMs ?? RATE_LIMIT_BACKOFF_MS * 2 ** rateLimited) : Number.POSITIVE_INFINITY;
@@ -293,10 +363,10 @@ export function describeError(err: unknown): string {
 	if (err instanceof APIConnectionError) return "connection_error";
 	if (err instanceof APIError) {
 		const reqId = err.requestId !== undefined ? ` request=${err.requestId}` : "";
-		return `api_error status=${err.status}${reqId}: ${err.message}`;
+		return redactText(`api_error status=${err.status}${reqId}: ${err.message}`);
 	}
-	if (err instanceof TypeSafeError) return `typesafe_error: ${err.message}`;
-	return err instanceof Error ? err.message : String(err);
+	if (err instanceof TypeSafeError) return redactText(`typesafe_error: ${err.message}`);
+	return redactText(err instanceof Error ? err.message : String(err));
 }
 
 export { choice, noul, score };

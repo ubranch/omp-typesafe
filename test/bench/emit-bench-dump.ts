@@ -16,6 +16,7 @@ const ctx = {
 	hasUI: false,
 	isIdle: () => false,
 	ui: { notify() {} },
+	agent: { kind: "main" },
 	sessionManager: { getBranch: () => branch, getSessionId: () => "payload-contract" },
 };
 const pi = {

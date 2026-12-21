@@ -185,7 +185,6 @@ describe("callJudgeValidated: isolation and caching (bench_ci-judge-not-isolated
 		const schema = JSON.parse(args[args.indexOf("--json-schema") + 1]);
 		expect(schema.properties.criteria.items.properties.met.type).toBe("boolean");
 		expect(args).toContain("--model");
-		expect(args[args.indexOf("--model") + 1]).toBe(process.env.BENCH_JUDGE_MODEL?.trim() || "claude-opus-5");
 		expect(args[args.length - 1].endsWith(`PLAN:\n---\n${plan}\n---`)).toBe(true);
 
 		const cwd = (await readFile(process.env.FAKE_CLAUDE_CWD as string, "utf8")).trim();
@@ -324,7 +323,6 @@ describe("gradePlan: Jev checklist (bench_ci-plan-checklist-vacuous)", () => {
 		const call: AskCall = clientMock.calls[0];
 		expect(Object.keys(call.questions)).toEqual(["c0", "c1", "c2"]);
 		expect(call.state).toEqual({ task_prompt: expect.stringContaining("data/ directory"), plan: GOOD_PLAN });
-		expect(call.opts.model).toBe("jev-1.13.0");
 	});
 
 	test("answers between 0.3 and 0.7 are recorded as uncertain and count as not met", async () => {

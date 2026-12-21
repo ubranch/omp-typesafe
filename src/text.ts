@@ -1,3 +1,5 @@
+import { redactText, redactValue } from "./security";
+
 /** Shared text helpers and runtime narrowing guards used across the extension. */
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -13,7 +15,7 @@ export function wellFormed(text: string): string {
 }
 
 /** Truncate to at most `max` UTF-16 units without ever leaving half of a surrogate pair. */
-export function cap(text: string, max: number): string {
+function cut(text: string, max: number): string {
 	if (max <= 0) return "";
 	let out = text;
 	if (text.length > max) {
@@ -24,8 +26,13 @@ export function cap(text: string, max: number): string {
 	return wellFormed(out);
 }
 
+/** `cut`, with local credentials redacted first. */
+export function cap(text: string, max: number): string {
+	return max <= 0 ? "" : cut(redactText(text), max);
+}
+
 export function firstLine(text: string, max: number): string {
-	const line = text.split("\n", 1)[0] ?? "";
+	const line = redactText(text).split("\n", 1)[0] ?? "";
 	return cap(line.trim(), max);
 }
 
@@ -54,9 +61,11 @@ function windowLimit(max: number): number {
  */
 function cleanedWindow(text: string, max: number, fromEnd: boolean, clean: (text: string) => string): string {
 	const limit = windowLimit(max);
+	// Redacting reads the whole text, so it happens once here, not once per window size.
+	const safe = redactText(text);
 	for (let size = Math.min(max * MASK_HEADROOM, limit); ; size = Math.min(size * MASK_HEADROOM, limit)) {
-		const whole = size >= text.length;
-		const cleaned = clean(whole ? text : fromEnd ? text.slice(text.length - size) : cap(text, size));
+		const whole = size >= safe.length;
+		const cleaned = clean(whole ? safe : fromEnd ? safe.slice(safe.length - size) : cut(safe, size));
 		if (whole || size >= limit || cleaned.length >= max + MASK_MARGIN) return cleaned;
 	}
 }
@@ -77,8 +86,9 @@ export function maskedCap(text: string, max: number, redact: boolean): string {
 
 /** `firstLine`, masked before it is cut. Only as much of a long line as masking can look at is ever read. */
 export function maskedFirstLine(text: string, max: number, redact: boolean): string {
-	const end = text.indexOf("\n");
-	const line = (end === -1 ? text : text.slice(0, end)).trimStart();
+	const safe = redactText(text);
+	const end = safe.indexOf("\n");
+	const line = (end === -1 ? safe : safe.slice(0, end)).trimStart();
 	// One character past the window, so that a line the window just fits in is still told from a longer one.
 	const limit = windowLimit(max) + 1;
 	// Trailing whitespace is trimmed off the whole line, so a cut line keeps its own end only when text follows the window.
@@ -88,7 +98,7 @@ export function maskedFirstLine(text: string, max: number, redact: boolean): str
 
 /** The last `max` characters of `text`, with secrets masked first (in a window of 4x `max`, see cleanedWindow) when `redact` is on. */
 export function maskedTail(text: string, max: number, redact: boolean): string {
-	const masked = redact ? cleanedWindow(text, max, true, redactSecrets) : text;
+	const masked = redact ? cleanedWindow(text, max, true, redactSecrets) : redactText(text);
 	return masked.length <= max ? masked : masked.slice(masked.length - max);
 }
 
@@ -109,7 +119,7 @@ export function textFromContent(content: unknown, max: number, redact = false): 
 	return maskedCap(parts.join("\n"), max, redact);
 }
 
-/** Stable one-line JSON of an arbitrary tool input, capped. */
+/** Stable one-line JSON of an arbitrary tool input, redacted before capping. */
 export function stringifyInput(input: unknown, max: number): string {
 	if (input === undefined || input === null) return "";
 	let text: string;
@@ -117,9 +127,9 @@ export function stringifyInput(input: unknown, max: number): string {
 		text = input;
 	} else {
 		try {
-			text = JSON.stringify(input) ?? "";
+			text = JSON.stringify(redactValue(input)) ?? "";
 		} catch {
-			text = String(input);
+			text = "[unserializable input]";
 		}
 	}
 	return cap(text, max);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APIError, APITimeoutError, RateLimitError, TypeSafeError } from "@typesafe-ai/sdk";
 import { loadConfig } from "../src/config";
+import { sanitizeValue, stringifyInput } from "../src/text";
 import { LIMITS } from "./limits";
 
 /**
@@ -26,6 +27,7 @@ const {
 	getLastResolvedModel,
 	getSessionUsage,
 	noul,
+	prepareAsk,
 	resetClient,
 	resetUsage,
 	retryBudgetMs,
@@ -45,6 +47,7 @@ let server: ReturnType<typeof Bun.serve>;
 let handler: Handler;
 let seen: Seen[] = [];
 let t0 = 0;
+const realFetch = globalThis.fetch;
 const dir = mkdtempSync(join(tmpdir(), "omp-typesafe-client-"));
 const saved: Record<string, string | undefined> = {};
 const ENV_KEYS = ["TYPESAFE_BASE_URL", "TYPESAFE_API_KEY", "TYPESAFE_LOG_LEVEL", "TYPESAFE_DEFAULT_MODEL", "TYPESAFE_CONFIG"];
@@ -72,6 +75,13 @@ async function useConfig(config: Record<string, unknown>): Promise<void> {
 }
 
 beforeAll(() => {
+	globalThis.fetch = ((input, init) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
+			throw new Error("Client tests only permit loopback HTTP requests");
+		}
+		return realFetch(input, init);
+	}) as typeof fetch;
 	for (const key of ENV_KEYS) saved[key] = process.env[key];
 	server = Bun.serve({
 		port: 0,
@@ -102,6 +112,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+	globalThis.fetch = realFetch;
 	server.stop(true);
 	process.env.TYPESAFE_CONFIG = join(dir, "does-not-exist.json");
 	await loadConfig();
@@ -148,6 +159,142 @@ describe("model selection", () => {
 
 	test("the client is cached while the model is unchanged", () => {
 		expect(getClient()).toBe(getClient());
+	});
+});
+
+describe("prepared requests", () => {
+	test("prepareAsk refreshes privacy and the default model without rereading mutable caller data", async () => {
+		const key = process.env.TYPESAFE_API_KEY;
+		const text = "prepared-key-alpha prepared-key-beta";
+		const state = { note: text, password: "throwaway-password" };
+		const requestQuestions = { q: noul(text) };
+		const received: Array<Record<string, unknown>> = [];
+		handler = (body) => {
+			received.push({ state: body.state, questions: body.questions, model: body.model });
+			return okResponse(body);
+		};
+		try {
+			process.env.TYPESAFE_API_KEY = "prepared-key-alpha";
+			const prepared = prepareAsk(state, requestQuestions);
+			const sameSanitizedData = prepareAsk(
+				{ note: "[REDACTED] prepared-key-beta", password: "[REDACTED]" },
+				{ q: noul("[REDACTED] prepared-key-beta") },
+			);
+			expect(prepared.key).toBe(sameSanitizedData.key);
+			const initialKey = prepared.key;
+			expect(prepared.dispatchedKey).toBeUndefined();
+			expect(seen).toHaveLength(0);
+			await useConfig({ model: "jev-1.14.0" });
+			process.env.TYPESAFE_API_KEY = "prepared-key-beta";
+			state.note = "caller mutation";
+			requestQuestions.q = noul("caller mutation");
+			await prepared.dispatch();
+			expect(prepared.key).not.toBe(initialKey);
+			expect(prepared.dispatchedKey).toBe(prepared.key);
+			const later = prepareAsk({ note: text, password: "throwaway-password" }, { q: noul(text) });
+			expect(later.key).not.toBe(prepared.key);
+			await later.dispatch();
+			expect(received).toEqual([
+				{
+					state: { note: "[REDACTED] [REDACTED]", password: "[REDACTED]" },
+					questions: { q: noul("[REDACTED] [REDACTED]") },
+					model: "jev-1.14.0",
+				},
+				{
+					state: { note: "prepared-key-alpha [REDACTED]", password: "[REDACTED]" },
+					questions: { q: noul("prepared-key-alpha [REDACTED]") },
+					model: "jev-1.14.0",
+				},
+			]);
+			expect(seen.map((s) => s.authorization)).toEqual(["Bearer prepared-key-beta", "Bearer prepared-key-beta"]);
+			for (const body of received) {
+				expect(JSON.stringify(body.state).includes("prepared-key-beta")).toBe(false);
+				expect(JSON.stringify(body.questions).includes("prepared-key-beta")).toBe(false);
+			}
+		} finally {
+			process.env.TYPESAFE_API_KEY = key;
+		}
+	});
+
+	test("an explicit prepared model override remains captured after config and option changes", async () => {
+		const opts = { model: "jev-1.12.0" };
+		const prepared = prepareAsk("ordinary input", questions, opts);
+		opts.model = "jev-1.11.0";
+		await useConfig({ model: "jev-1.14.0" });
+		await prepared.dispatch();
+		await prepareAsk("ordinary input", questions).dispatch();
+		expect(seen.map((s) => s.model)).toEqual(["jev-1.12.0", "jev-1.14.0"]);
+		expect(prepared.dispatchedKey).toBe(prepared.key);
+	});
+
+	test("sanitized and capped ordinary input reaches the SDK boundary with intact Unicode", async () => {
+		const input = { path: "main.ts", lone: "a\ud800b\udc00c", cut: "1234567😀tail", pair: "😀ok" };
+		const state = {
+			value: sanitizeValue(input, true, { maxString: 8 }) as typeof input,
+			excerpt: stringifyInput(input.cut, 8),
+		};
+		const requestQuestions = { q: noul(stringifyInput(input.lone, 8)) };
+		const bodies: Array<Record<string, unknown>> = [];
+		handler = (body) => {
+			bodies.push(body);
+			return okResponse(body);
+		};
+		await prepareAsk(state, requestQuestions).dispatch();
+		expect(bodies).toHaveLength(1);
+		const wire = bodies[0]!.state as typeof state;
+		expect(wire.value.path).toBe("main.ts");
+		expect(wire.value.lone.charCodeAt(1)).toBe(0xfffd);
+		expect(wire.value.lone.charCodeAt(3)).toBe(0xfffd);
+		expect(wire.value.lone.includes("\ud800")).toBe(false);
+		expect(wire.value.lone.includes("\udc00")).toBe(false);
+		expect(wire.value.cut).toBe("1234567");
+		expect(wire.excerpt).toBe("1234567");
+		expect(wire.value.pair).toBe("😀ok");
+		expect(wire.value.pair.charCodeAt(0)).toBe(0xd83d);
+		expect(wire.value.pair.charCodeAt(1)).toBe(0xde00);
+		const wireQuestions = JSON.stringify(bodies[0]!.questions);
+		expect(wireQuestions.includes("a\ufffdb\ufffdc")).toBe(true);
+		expect(wireQuestions.includes("\ud800")).toBe(false);
+		expect(wireQuestions.includes("\udc00")).toBe(false);
+	});
+
+	test("public ask refreshes active credential privacy after a controlled 429 retry wait", async () => {
+		const key = process.env.TYPESAFE_API_KEY;
+		const realSet = globalThis.setTimeout;
+		const received: Array<Record<string, unknown>> = [];
+		let rotations = 0;
+		globalThis.setTimeout = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+			if (ms === 75) {
+				return realSet(() => {
+					process.env.TYPESAFE_API_KEY = "retry-key-beta";
+					rotations++;
+					callback(...args);
+				}, 0);
+			}
+			return realSet(callback, ms, ...(args as []));
+		}) as typeof setTimeout;
+		handler = (body, attempt) => {
+			received.push({ state: body.state, questions: body.questions });
+			return attempt === 1 ? errorResponse(429, { "retry-after-ms": "75" }) : okResponse(body);
+		};
+		try {
+			process.env.TYPESAFE_API_KEY = "retry-key-alpha";
+			const text = "retry-key-alpha retry-key-beta";
+			await ask({ note: text }, { q: noul(text) }, { timeoutMs: 1000, maxRetries: 1 });
+			expect(rotations).toBe(1);
+			expect(seen.map((s) => s.authorization)).toEqual(["Bearer retry-key-alpha", "Bearer retry-key-beta"]);
+			expect(received).toEqual([
+				{ state: { note: "[REDACTED] retry-key-beta" }, questions: { q: noul("[REDACTED] retry-key-beta") } },
+				{ state: { note: "[REDACTED] [REDACTED]" }, questions: { q: noul("[REDACTED] [REDACTED]") } },
+			]);
+			for (const [index, activeKey] of ["retry-key-alpha", "retry-key-beta"].entries()) {
+				expect(JSON.stringify(received[index]!.state).includes(activeKey)).toBe(false);
+				expect(JSON.stringify(received[index]!.questions).includes(activeKey)).toBe(false);
+			}
+		} finally {
+			globalThis.setTimeout = realSet;
+			process.env.TYPESAFE_API_KEY = key;
+		}
 	});
 });
 
@@ -326,6 +473,27 @@ describe("insufficient-credit cooldown", () => {
 		expect(seen).toHaveLength(2);
 	});
 
+	test("equivalent normalized credentials and endpoints retain the cached client and cooldown", async () => {
+		const key = process.env.TYPESAFE_API_KEY;
+		const baseURL = process.env.TYPESAFE_BASE_URL;
+		handler = () => errorResponse(402);
+		try {
+			const original = getClient();
+			const failure = await ask("depleted", questions).catch((err: unknown) => err);
+			expect(failure).toBeInstanceOf(APIError);
+			expect((failure as APIError).status).toBe(402);
+			process.env.TYPESAFE_API_KEY = ` ${key} `;
+			process.env.TYPESAFE_BASE_URL = ` ${baseURL}/// `;
+			expect(getClient()).toBe(original);
+			const blocked = await ask("same account and endpoint", questions).catch((err: unknown) => err);
+			expect(blocked).toBe(failure);
+			expect(seen).toHaveLength(1);
+		} finally {
+			process.env.TYPESAFE_API_KEY = key;
+			process.env.TYPESAFE_BASE_URL = baseURL;
+		}
+	});
+
 	test("changing the API key recovers immediately with the new credentials without resetClient", async () => {
 		const key = process.env.TYPESAFE_API_KEY;
 		handler = (body) => seen.at(-1)?.authorization === "Bearer recovered-key" ? okResponse(body) : errorResponse(402);
@@ -412,6 +580,133 @@ describe("insufficient-credit cooldown", () => {
 		} finally {
 			process.env.TYPESAFE_BASE_URL = baseURL;
 			recovered.stop(true);
+		}
+	});
+
+	test("a delayed A 402 cannot overwrite B's pause, and each identity resumes at its own deadline", async () => {
+		const realNow = Date.now;
+		const key = process.env.TYPESAFE_API_KEY;
+		const baseURL = process.env.TYPESAFE_BASE_URL;
+		const startedAt = realNow();
+		let now = startedAt;
+		Date.now = () => now;
+		let releaseA!: (response: Response) => void;
+		const heldA = new Promise<Response>((resolve) => { releaseA = resolve; });
+		let arrivedA!: () => void;
+		const arrivalA = new Promise<void>((resolve) => { arrivedA = resolve; });
+		handler = (body, attempt) => {
+			if (attempt !== 1) return okResponse(body);
+			arrivedA();
+			return heldA;
+		};
+		const seenB: Array<string | null> = [];
+		let recoveredB = false;
+		const endpointB = Bun.serve({
+			port: 0,
+			async fetch(req) {
+				const body = (await req.json()) as Record<string, unknown>;
+				seenB.push(req.headers.get("authorization"));
+				return recoveredB ? okResponse(body) : errorResponse(402);
+			},
+		});
+		let pendingA: Promise<unknown> | undefined;
+		try {
+			process.env.TYPESAFE_API_KEY = "delayed-credit-A";
+			pendingA = ask("start A", questions).catch((err: unknown) => err);
+			await arrivalA;
+			now = startedAt + 1_000;
+			process.env.TYPESAFE_API_KEY = "delayed-credit-B";
+			process.env.TYPESAFE_BASE_URL = `http://127.0.0.1:${endpointB.port}`;
+			const failureB = await ask("deplete B", questions).catch((err: unknown) => err);
+			expect(failureB).toBeInstanceOf(APIError);
+			expect((failureB as APIError).status).toBe(402);
+			now = startedAt + 2_000;
+			releaseA(errorResponse(402));
+			const failureA = await pendingA;
+			expect(failureA).toBeInstanceOf(APIError);
+			expect((failureA as APIError).status).toBe(402);
+			expect(failureA).not.toBe(failureB);
+			recoveredB = true;
+			const useA = () => {
+				process.env.TYPESAFE_API_KEY = " delayed-credit-A ";
+				process.env.TYPESAFE_BASE_URL = ` ${baseURL}/// `;
+			};
+			const useB = () => {
+				process.env.TYPESAFE_API_KEY = " delayed-credit-B ";
+				process.env.TYPESAFE_BASE_URL = ` http://127.0.0.1:${endpointB.port}/// `;
+			};
+			for (const time of [startedAt + 2_000, startedAt + 60_999]) {
+				now = time;
+				useA();
+				expect(await ask("A still paused", questions).catch((err: unknown) => err)).toBe(failureA);
+				useB();
+				expect(await ask("B still paused", questions).catch((err: unknown) => err)).toBe(failureB);
+				expect(seen).toHaveLength(1);
+				expect(seenB).toEqual(["Bearer delayed-credit-B"]);
+			}
+			now = startedAt + 61_000;
+			await ask("B deadline", questions);
+			expect(seenB).toEqual(["Bearer delayed-credit-B", "Bearer delayed-credit-B"]);
+			useA();
+			expect(await ask("A has another second", questions).catch((err: unknown) => err)).toBe(failureA);
+			now = startedAt + 61_999;
+			expect(await ask("A one millisecond early", questions).catch((err: unknown) => err)).toBe(failureA);
+			expect(seen).toHaveLength(1);
+			now += 1;
+			await ask("A deadline", questions);
+			expect(seen.map((s) => s.authorization)).toEqual(["Bearer delayed-credit-A", "Bearer delayed-credit-A"]);
+			useB();
+			await ask("B remains recovered", questions);
+			expect(seenB).toHaveLength(3);
+		} finally {
+			releaseA(errorResponse(402));
+			await pendingA;
+			Date.now = realNow;
+			process.env.TYPESAFE_API_KEY = key;
+			process.env.TYPESAFE_BASE_URL = baseURL;
+			endpointB.stop(true);
+		}
+	});
+
+	test("sequential depleted A to B to A preserves both credential pauses", async () => {
+		const realNow = Date.now;
+		const key = process.env.TYPESAFE_API_KEY;
+		const startedAt = realNow();
+		let now = startedAt;
+		Date.now = () => now;
+		handler = () => errorResponse(402);
+		try {
+			process.env.TYPESAFE_API_KEY = "sequential-credit-A";
+			const failureA = await ask("deplete A", questions).catch((err: unknown) => err);
+			expect(failureA).toBeInstanceOf(APIError);
+			expect((failureA as APIError).status).toBe(402);
+			now += 1_000;
+			process.env.TYPESAFE_API_KEY = "sequential-credit-B";
+			const failureB = await ask("deplete B", questions).catch((err: unknown) => err);
+			expect(failureB).toBeInstanceOf(APIError);
+			expect((failureB as APIError).status).toBe(402);
+			expect(failureB).not.toBe(failureA);
+			handler = (body) => okResponse(body);
+			process.env.TYPESAFE_API_KEY = " sequential-credit-A ";
+			expect(await ask("return to A", questions).catch((err: unknown) => err)).toBe(failureA);
+			now = startedAt + 59_999;
+			expect(await ask("A before deadline", questions).catch((err: unknown) => err)).toBe(failureA);
+			expect(seen).toHaveLength(2);
+			now += 1;
+			await ask("A deadline", questions);
+			process.env.TYPESAFE_API_KEY = " sequential-credit-B ";
+			expect(await ask("B still paused", questions).catch((err: unknown) => err)).toBe(failureB);
+			now = startedAt + 60_999;
+			expect(await ask("B before deadline", questions).catch((err: unknown) => err)).toBe(failureB);
+			expect(seen).toHaveLength(3);
+			now += 1;
+			await ask("B deadline", questions);
+			expect(seen.map((s) => s.authorization)).toEqual([
+				"Bearer sequential-credit-A", "Bearer sequential-credit-B", "Bearer sequential-credit-A", "Bearer sequential-credit-B",
+			]);
+		} finally {
+			Date.now = realNow;
+			process.env.TYPESAFE_API_KEY = key;
 		}
 	});
 

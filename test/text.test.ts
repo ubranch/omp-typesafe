@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { redactText } from "../src/security";
 import { cap, escapeAttr, firstLine, hashlineFiles, inputPaths, maskedCap, maskedFirstLine, maskedTail, patchFiles, redactSecrets, sanitizeValue, stringifyInput, stripControl, textFromContent, wellFormed, REDACTED } from "../src/text";
 import { LIMITS } from "./limits";
 
@@ -324,9 +325,14 @@ describe("masked cuts", () => {
 		expect(maskedTail(crowded, max, true)).not.toContain("ghp_");
 	});
 
-	test("without redact the cut is the plain one", () => {
-		expect(maskedCap(crowded, 100, false)).toBe(crowded.slice(0, 100));
-		expect(maskedTail(crowded, 100, false)).toBe(crowded.slice(-100));
+	test("without redact, local credentials are still masked and ordinary text gets the plain cut", () => {
+		for (const cutText of [maskedCap(crowded, 100, false), maskedTail(crowded, 100, false)]) {
+			expect(cutText).toHaveLength(100);
+			expect(cutText).not.toContain("ghp_");
+		}
+		const plain = "word ".repeat(100);
+		expect(maskedCap(plain, 100, false)).toBe(plain.slice(0, 100));
+		expect(maskedTail(plain, 100, false)).toBe(plain.slice(-100));
 	});
 
 	// A private-key block shrinks to `[REDACTED]`, so the window's unmasked edge, where a token is cut in half, moves
@@ -355,13 +361,18 @@ describe("masked cuts", () => {
 			expect(out).toContain("x");
 		});
 
-		test("the window stops growing, so a huge unterminated key block is not masked in full", () => {
-			const text = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(40_000_000)}`;
+		test("the window stops growing, so a huge unterminated key block costs one local redaction scan per cut", () => {
+			const text = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(10_000_000)}`;
+			redactText(text);
+			const scanStarted = performance.now();
+			redactText(text);
+			const scan = performance.now() - scanStarted;
 			const started = performance.now();
 			expect(maskedCap(text, 100, true)).toBe(REDACTED);
 			expect(maskedTail(text, 100, true)).toBe("A".repeat(100));
 			expect(maskedFirstLine(text, 100, true)).toBe(REDACTED);
-			expect(performance.now() - started).toBeLessThan(500);
+			// Three cuts, three scans; a scan per window size would take nine or more.
+			expect(performance.now() - started).toBeLessThan(scan * 6);
 		});
 
 		test("a text that masking does not shrink is cut as before", () => {
@@ -384,10 +395,11 @@ describe("masked cuts", () => {
 				expect(maskedFirstLine(text.replace(/\n/g, " "), 100, true)).toBe(`${REDACTED} tail ${"z".repeat(100 - REDACTED.length - 6)}`);
 			});
 
-			test("one that ends past it is masked as far as the window goes, and no further", () => {
+			test("one that ends past it is masked whole by the local redaction, which reads the full text", () => {
 				const text = after(reach + 100);
-				expect(maskedCap(text, 100, true)).toBe(REDACTED);
-				expect(maskedFirstLine(text.replace(/\n/g, " "), 100, true)).toBe(REDACTED);
+				const shown = `${REDACTED} tail ${"z".repeat(100 - REDACTED.length - 6)}`;
+				expect(maskedCap(text, 100, true)).toBe(shown);
+				expect(maskedFirstLine(text.replace(/\n/g, " "), 100, true)).toBe(shown);
 			});
 		});
 	});
@@ -397,13 +409,18 @@ describe("masked cuts", () => {
 	describe("maskedFirstLine reads only what its window can reach", () => {
 		const reference = (text: string, max: number, redact: boolean) => maskedCap(firstLine(text, Number.MAX_SAFE_INTEGER), max, redact);
 
-		test("a line of 10 MB costs about what a short one does, with or without a second line", () => {
+		test("a line of 10 MB costs one local redaction scan, with or without a second line", () => {
 			const line = "x".repeat(10_000_000);
+			redactText(line);
+			const scanStarted = performance.now();
+			redactText(line);
+			const scan = performance.now() - scanStarted;
 			const started = performance.now();
 			expect(maskedFirstLine(line, 200, true)).toBe("x".repeat(200));
 			expect(maskedFirstLine(`${line}\nsecond`, 200, true)).toBe("x".repeat(200));
 			expect(maskedFirstLine(`   ${line}`, 200, false)).toBe("x".repeat(200));
-			expect(performance.now() - started).toBeLessThan(150);
+			// Three lines, one local redaction scan each.
+			expect(performance.now() - started).toBeLessThan(scan * 6);
 		});
 
 		test("it gives what the plain first line, trimmed and then masked, gives", () => {
@@ -441,8 +458,8 @@ describe("sanitizeValue", () => {
 	test("maxString cuts every string, and every key, before it is masked", () => {
 		const out = sanitizeValue({ ["k".repeat(50)]: "v".repeat(50), list: ["w".repeat(50), 7], note: "short" }, true, { maxString: 10 }) as any;
 		expect(out).toEqual({ ["k".repeat(10)]: "v".repeat(10), list: ["w".repeat(10), 7], note: "short" });
-		// The window is what is masked: a secret past it is cut off, not looked at.
-		expect(sanitizeValue(`${"x".repeat(20)} ghp_${"a".repeat(36)}`, true, { maxString: 25 })).toBe(`${"x".repeat(20)} ghp_`);
+		// Local redaction runs before the cut, so a secret that straddles it leaves no prefix behind.
+		expect(sanitizeValue(`${"x".repeat(20)} ghp_${"a".repeat(36)}`, true, { maxString: 25 })).toBe(`${"x".repeat(20)} [RED`);
 		expect(sanitizeValue("v".repeat(50), true)).toBe("v".repeat(50));
 	});
 

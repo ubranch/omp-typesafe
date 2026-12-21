@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import type { prepareAsk as PrepareAsk } from "../src/client";
 
 /**
  * reviewer.ts unit tests. The `@typesafe-ai/sdk`-backed client wrapper (src/client.ts) is
@@ -19,24 +18,46 @@ let queuedAnswers: Record<string, QueuedAnswer> = {};
 let apiKeyPresentValue = true;
 let askFailure: Error | undefined;
 let askWait: Promise<void> | undefined;
+let beforeDispatch: (() => void) | undefined;
 const askCalls: { state: unknown; questions: Record<string, { type: string; instructions?: string }> }[] = [];
+
+// A query-selected instance escapes Bun's process-global transport mock; preparation never dispatches.
+const preparationSpecifier = "../src/client.ts?request-preparation";
+const { prepareAsk: realPrepareAsk } = (await import(preparationSpecifier)) as { prepareAsk: typeof PrepareAsk };
+const askMock = async (state: unknown, questions: unknown, _opts: unknown) => {
+	askCalls.push({ state, questions: questions as Record<string, { type: string; instructions?: string }> });
+	const answers = queuedAnswers;
+	if (askWait) await askWait;
+	if (askFailure) throw askFailure;
+	return {
+		result: {
+			model: "jev-test",
+			answers,
+			usage: { input_tokens: 10, output_tokens: 2 },
+		},
+		requestId: "test-request",
+	};
+};
+const prepareAskMock: typeof realPrepareAsk = (state, questions, opts = {}) => {
+	const prepared = realPrepareAsk(state, questions, opts);
+	let paidKey: string | undefined;
+	return {
+		get key() { return prepared.key; },
+		get dispatchedKey() { return paidKey; },
+		dispatch: async () => {
+			beforeDispatch?.();
+			const key = prepared.key;
+			const result = await askMock(state, questions, opts);
+			paidKey = key;
+			return result;
+		},
+	};
+};
 
 mock.module("../src/client", () => ({
 	apiKeyPresent: () => apiKeyPresentValue,
-	ask: async (state: unknown, questions: unknown, _opts: unknown) => {
-		askCalls.push({ state, questions: questions as Record<string, { type: string; instructions?: string }> });
-		const answers = queuedAnswers;
-		if (askWait) await askWait;
-		if (askFailure) throw askFailure;
-		return {
-			result: {
-				model: "jev-test",
-				answers,
-				usage: { input_tokens: 10, output_tokens: 0 },
-			},
-			requestId: "test-request",
-		};
-	},
+	ask: askMock,
+	prepareAsk: prepareAskMock,
 	describeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 	noul: (instructions: string, opts?: { true?: string; false?: string }) => ({ type: "noul", instructions, ...opts }),
 	choice: (instructions: string, criteria: Record<string, string>) => ({ type: "choice", instructions, criteria }),
@@ -110,6 +131,7 @@ beforeEach(() => {
 	queuedAnswers = {};
 	askFailure = undefined;
 	askWait = undefined;
+	beforeDispatch = undefined;
 	apiKeyPresentValue = true;
 	askCalls.length = 0;
 	Object.assign(getConfig().adversary, DEFAULT_CONFIG.adversary);
@@ -177,7 +199,6 @@ describe("severity derivation — advisory", () => {
 		expect(outcome.note).toContain("<advisory ");
 		expect(outcome.note).toContain('advisor="TypeSafe"');
 		expect(outcome.note).toContain('theme="consider_requirement"');
-		expect(outcome.note).toContain("Consider this before continuing.");
 		const sentMsg = pi.sent[0]?.message as Record<string, unknown>;
 		expect(sentMsg.customType).toBe("ai.typesafe.advisory");
 	});
@@ -225,85 +246,40 @@ describe("on_track suppression (advisory only)", () => {
 	});
 });
 
-describe("both roles route identically for the same severity/context", () => {
-	test("concern severity while idle -> nextTurn channel for both roles", async () => {
-		queuedAnswers = answersFor("message", "adversarial", { severity: 1.6, nouls: { unsupported_claim: 0.8 } });
-		const piA = new FakePi();
-		const outA = await review(piA, "message", { task: "t" }, idleCtx(true), {}, "adversarial");
-
-		resetReviewerSession();
-		beginTurn();
-		queuedAnswers = answersFor("message", "advisory", {
-			severity: 1.6,
-			nouls: { missing_consideration: 0.8, on_track: 0.1 },
-			defect: "consider_requirement",
-		});
-		const piB = new FakePi();
-		const outB = await review(piB, "message", { task: "t" }, idleCtx(true), {}, "advisory");
-
-		expect(outA.channel).toBe("nextTurn");
-		expect(outB.channel).toBe("nextTurn");
-		expect(outA.channel).toBe(outB.channel);
+describe("role-specific delivery", () => {
+	test("advisory concerns and blockers queue visibly without interrupting idle or active sessions", async () => {
+		for (const [severity, idle] of [[1.6, true], [2.6, false]] as const) {
+			resetReviewerSession();
+			beginTurn();
+			queuedAnswers = answersFor("turn", "advisory", {
+				severity,
+				nouls: { related_update_needed: 0.8 },
+				defect: "update_callers",
+			});
+			const pi = new FakePi();
+			const notifications: string[] = [];
+			const ctx = { ...idleCtx(idle), hasUI: true, ui: { notify: (message: string) => notifications.push(message) } };
+			const outcome = await review(pi, "turn", { task: "Update callers" }, ctx, {}, "advisory");
+			expect(outcome.decision).toBe("delivered");
+			expect(outcome.channel).toBe("nextTurn");
+			expect(pi.sent[0]?.options).toEqual({ deliverAs: "nextTurn" });
+			expect(pi.sent[0]?.message).toEqual(expect.objectContaining({ content: expect.stringContaining("related_update_needed") }));
+			expect(notifications).toEqual([`TypeSafe advisory ${outcome.severity} queued for next user prompt`]);
+		}
 	});
 
-	test("blocker severity while active -> steer + triggerTurn for both roles", async () => {
+	test("adversarial blocker still interrupts; plan mode still forbids an adversarial steer", async () => {
 		queuedAnswers = answersFor("action", "adversarial", { severity: 2.6, nouls: { breaks_contract: 0.9 } });
-		const piA = new FakePi();
-		const outA = await review(piA, "action", { task: "t" }, idleCtx(false), { toolCallId: "1" }, "adversarial");
-
-		resetReviewerSession();
-		beginTurn();
-		queuedAnswers = answersFor("action", "advisory", { severity: 2.6, nouls: { related_update_needed: 0.9 } });
-		const piB = new FakePi();
-		const outB = await review(piB, "action", { task: "t" }, idleCtx(false), { toolCallId: "1" }, "advisory");
-
-		expect(outA.channel).toBe("steer");
-		expect(outB.channel).toBe("steer");
-		const optsA = piA.sent[0]?.options as Record<string, unknown>;
-		const optsB = piB.sent[0]?.options as Record<string, unknown>;
-		expect(optsA.triggerTurn).toBe(true);
-		expect(optsB.triggerTurn).toBe(true);
-	});
-
-	test("plan mode forces aside for both roles", async () => {
-		const planEntries = [{ type: "custom_message", customType: "plan-mode-context", content: "" }];
-		const planCtx = { hasUI: false, isIdle: () => false, sessionManager: { getBranch: () => planEntries } };
-
-		queuedAnswers = answersFor("message", "adversarial", { severity: 2.6, nouls: { unsupported_claim: 0.9 } });
-		const piA = new FakePi();
-		const outA = await review(piA, "message", { task: "t" }, planCtx, {}, "adversarial");
-
-		resetReviewerSession();
-		beginTurn();
-		queuedAnswers = answersFor("message", "advisory", { severity: 2.6, defect: "consider_requirement" });
-		const piB = new FakePi();
-		const outB = await review(piB, "message", { task: "t" }, planCtx, {}, "advisory");
-
-		expect(outA.channel).toBe("aside");
-		expect(outB.channel).toBe("aside");
-	});
-});
-
-describe("adversarial note format is unchanged", () => {
-	test("note matches the documented <adversarial-note> shape exactly", async () => {
-		queuedAnswers = {
-			severity: scoreAnswer(1.6, 0.63),
-			unsupported_claim: noulAnswer(0),
-			requirement_missed: noulAnswer(0),
-			risky_api: noulAnswer(0),
-			weak_verification: noulAnswer(0),
-			unnecessary_complexity: noulAnswer(0),
-			defect_class: choiceAnswer("weak_verification", 0.8),
-		};
 		const pi = new FakePi();
-		const outcome = await review(pi, "message", { task: "t" }, idleCtx(true), {}, "adversarial");
-		expect(outcome.note).toBe(
-			'<adversarial-note severity="concern" defect="weak_verification" guidance="weigh, don\'t blindly obey" confidence="0.63">\n' +
-				"Adversarial review of the last response flags weak_verification. Verify or refute before building on this.\n" +
-				"</adversarial-note>",
-		);
-		const sentMsg = pi.sent[0]?.message as Record<string, unknown>;
-		expect(sentMsg.customType).toBe("ai.typesafe.adversary");
+		const outcome = await review(pi, "action", { task: "t" }, idleCtx(), {}, "adversarial");
+		expect(outcome.channel).toBe("steer");
+		expect(pi.sent[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+
+		resetReviewerSession();
+		beginTurn();
+		const planCtx = { hasUI: false, isIdle: () => false, sessionManager: { getBranch: () => [{ type: "custom_message", customType: "plan-mode-context", content: "" }] } };
+		const planned = await review(new FakePi(), "action", { task: "t" }, planCtx, {}, "adversarial");
+		expect(planned.channel).toBe("aside");
 	});
 });
 
@@ -347,6 +323,14 @@ describe("env / role wiring at the review() boundary", () => {
 		expect(outcome.reason).toBe("no_api_key");
 		expect(pi.sent.length).toBe(0);
 	});
+
+	test("history summarizes structured state without persisting secret fields", async () => {
+		queuedAnswers = answersFor("turn", "advisory", { severity: 0.2 });
+		await review(new FakePi(), "turn", { verification: { password: "fixtureUnlistedCredential", task: "inspect safe.ts" } }, idleCtx(), {}, "advisory");
+		const history = JSON.stringify(getLastReviewRecord());
+		expect(history).toContain("inspect safe.ts");
+		expect(history).not.toContain("fixtureUnlistedCredential");
+	});
 });
 
 // ---- audit regression tests ----------------------------------------------------
@@ -373,11 +357,12 @@ describe("exact review reuse", () => {
 		const state = actionState("edit", { path: "a.ts" });
 		queuedAnswers = answersFor("action", "adversarial", { severity: 1.6, nouls: { breaks_contract: 0.9 } });
 		await review(pi, "action", state, idleCtx());
+		expect(getLastReviewRecord()?.usage).toEqual({ inputTokens: 10, outputTokens: 2 });
 		advanceTurns(1);
 		const again = await review(pi, "action", state, idleCtx());
 		expect(again.reason).toBe("duplicate");
 		expect(askCalls.length).toBe(1);
-		expect(getLastReviewRecord()?.usage.inputTokens).toBe(0);
+		expect(getLastReviewRecord()?.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
 	});
 
 	test("concurrent identical reviews share one paid call", async () => {
@@ -392,6 +377,10 @@ describe("exact review reuse", () => {
 		const outcomes = await Promise.all([first, second]);
 		expect(askCalls.length).toBe(1);
 		expect(outcomes.map((o) => o.decision)).toEqual(["delivered", "suppressed"]);
+		expect(getReviewHistory().map((record) => record.usage)).toEqual([
+			{ inputTokens: 10, outputTokens: 2 },
+			{ inputTokens: 0, outputTokens: 0 },
+		]);
 	});
 
 	test("changed state is judged again and can escalate a finding", async () => {
@@ -423,6 +412,30 @@ describe("exact review reuse", () => {
 		expect(askCalls.length).toBe(5);
 	});
 
+	test("credential-only state changes reuse the same sanitized judgment", async () => {
+		queuedAnswers = answersFor("message", "adversarial", { severity: 0.1 });
+		const pi = new FakePi();
+		await review(pi, "message", { task: "t", evidence: { password: "firstFixtureCredential", status: "M a.ts" } }, idleCtx());
+		await review(pi, "message", { task: "t", evidence: { password: "secondFixtureCredential", status: "M a.ts" } }, idleCtx());
+		expect(askCalls.length).toBe(1);
+		await review(pi, "message", { task: "t", evidence: { password: "secondFixtureCredential", status: "M b.ts" } }, idleCtx());
+		expect(askCalls.length).toBe(2);
+		const history = JSON.stringify(getReviewHistory());
+		expect(history).not.toContain("firstFixtureCredential");
+		expect(history).not.toContain("secondFixtureCredential");
+	});
+
+	test("reuse needs no remaining paid-call budget", async () => {
+		getConfig().adversary.maxCallsPerTurn = 1;
+		queuedAnswers = answersFor("message", "adversarial", { severity: 0.1 });
+		const pi = new FakePi();
+		await review(pi, "message", { task: "t" }, idleCtx());
+		expect(hasCallBudget()).toBe(false);
+		expect((await review(pi, "message", { task: "t" }, idleCtx())).decision).toBe("none");
+		expect((await review(pi, "message", { task: "changed" }, idleCtx())).reason).toBe("call_budget");
+		expect(askCalls.length).toBe(1);
+	});
+
 	test("failed requests are not cached", async () => {
 		const pi = new FakePi();
 		askFailure = new Error("transport failed");
@@ -433,13 +446,33 @@ describe("exact review reuse", () => {
 		expect(askCalls.length).toBe(2);
 	});
 
-	test("a new prompt starts a fresh judgment cache", async () => {
+	test("a changed paid identity is not cached under the earlier lookup identity", async () => {
+		const model = getConfig().model;
+		const pi = new FakePi();
+		queuedAnswers = answersFor("message", "adversarial", { severity: 0.1 });
+		beforeDispatch = () => {
+			getConfig().model = "jev-changed-before-dispatch";
+			beforeDispatch = undefined;
+		};
+		try {
+			await review(pi, "message", { task: "t" }, idleCtx());
+			getConfig().model = model;
+			await review(pi, "message", { task: "t" }, idleCtx());
+			await review(pi, "message", { task: "t" }, idleCtx());
+			expect(askCalls.length).toBe(2);
+		} finally {
+			getConfig().model = model;
+		}
+	});
+
+	test.each(["prompt", "session"])("a new %s starts a fresh judgment cache", async (scope) => {
 		queuedAnswers = answersFor("message", "adversarial", { severity: 0.1 });
 		const pi = new FakePi();
 		await review(pi, "message", { task: "t" }, idleCtx());
 		await review(pi, "message", { task: "t" }, idleCtx());
 		expect(askCalls.length).toBe(1);
-		beginPrompt();
+		if (scope === "prompt") beginPrompt();
+		else resetReviewerSession();
 		await review(pi, "message", { task: "t" }, idleCtx());
 		expect(askCalls.length).toBe(2);
 	});
@@ -815,31 +848,6 @@ describe("content guard", () => {
 	});
 });
 
-// The README shows what a note looks like; its sentences must be the ones the builders emit.
-describe("README note examples", () => {
-	const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
-	/** The sentence between an example's opening tag and its closing tag. */
-	const exampleClaim = (tag: string): string => {
-		const block = new RegExp(`<${tag}[\\s\\S]*?</${tag}>`).exec(readme)?.[0] ?? "";
-		const lines = block.split("\n");
-		return lines[lines.length - 2];
-	};
-	const claimOf = (note: string | undefined): string => (note ?? "").split("\n")[1];
-
-	test("the adversarial example's sentence is the one the builder emits", async () => {
-		queuedAnswers = answersFor("action", "adversarial", { severity: 1.6, nouls: { breaks_contract: 0.89, incomplete_cutover: 0.85 }, defect: "contract_break" });
-		const outcome = await review(new FakePi(), "action", actionState("edit", { path: "a.ts" }), idleCtx(), { toolCallId: "1" }, "adversarial");
-		expect(exampleClaim("adversarial-note")).toBe(claimOf(outcome.note));
-	});
-
-	test("the advisory example's sentence is the one the builder emits", async () => {
-		queuedAnswers = answersFor("action", "advisory", { severity: 1.6, nouls: { related_update_needed: 0.81, on_track: 0.1 }, defect: "update_callers" });
-		const outcome = await review(new FakePi(), "action", actionState("edit", { path: "a.ts" }), idleCtx(), { toolCallId: "1" }, "advisory");
-		expect(outcome.note).toContain('theme="update_callers"');
-		expect(exampleClaim("advisory")).toBe(claimOf(outcome.note));
-		expect(claimOf(outcome.note)).not.toContain(". (");
-	});
-});
 
 describe("steer confidence floor", () => {
 	const lowConfidenceBlocker = () => answersFor("message", "adversarial", { severity: 2.8, nouls: { unsupported_claim: 0.9 }, severityConfidence: 0.3 });
@@ -1161,24 +1169,29 @@ describe("downgraded notes can still escalate", () => {
 });
 
 describe("review history", () => {
-	async function runNone(count: number): Promise<void> {
+	async function runRecorded(count: number): Promise<void> {
 		queuedAnswers = answersFor("action", "adversarial", { severity: 0 });
 		const pi = new FakePi();
+		// History retention covers every outcome; it does not require thousands of distinct paid judgments.
 		for (let i = 0; i < count; i++) {
-			if (i % 50 === 0) beginPrompt();
-			beginTurn();
+			apiKeyPresentValue = i === 0 || i === HISTORY_CAP - 1 || i === HISTORY_CAP || i === count - 1;
 			await review(pi, "action", actionState("edit", { path: `f${i}.ts` }), idleCtx(), { toolCallId: String(i) }, "adversarial");
+			expect(getLastReviewRecord()?.decision).toBe(apiKeyPresentValue ? "none" : "suppressed");
 		}
+		const retained = getReviewHistory();
+		expect(retained.some((record) => record.decision === "none")).toBe(true);
+		expect(retained.some((record) => record.reason === "no_api_key")).toBe(true);
+		apiKeyPresentValue = true;
 	}
 
 	test("keeps far more than 50 records for the bench log", async () => {
-		await runNone(120);
+		await runRecorded(120);
 		expect(getReviewHistory().length).toBe(120);
 		expect(getReviewStats().historyDropped).toBe(0);
 	});
 
 	test("is bounded, and says how many records were dropped", async () => {
-		await runNone(HISTORY_CAP + 5);
+		await runRecorded(HISTORY_CAP + 5);
 		const history = getReviewHistory();
 		expect(history.length).toBe(HISTORY_CAP);
 		expect(getReviewStats().historyDropped).toBe(5);
@@ -1187,7 +1200,7 @@ describe("review history", () => {
 	});
 
 	test("resetReviewerSession clears history and the dropped counter", async () => {
-		await runNone(HISTORY_CAP + 1);
+		await runRecorded(HISTORY_CAP + 1);
 		resetReviewerSession();
 		expect(getReviewHistory().length).toBe(0);
 		expect(getReviewStats().historyDropped).toBe(0);

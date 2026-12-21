@@ -1,5 +1,21 @@
 # omp-typesafe
 
+> **Local linked installation:** staged against upstream `92f4ce55854336b2aebaa26e647e1be5a3888443` (v0.2.0), preserving the exact v0.1.6 local privacy, passive-delivery, paid-result reuse, cancellation, cooldown and tool-record retention patches. Do not replace this copy with an unmodified upstream install without reviewing them.
+>
+> Advisory notes are queued for the next normal user prompt, with a notification and no steering or extra model turn. Automatic hooks run only in an explicitly identified main session. Existing credentials, model roles and review/gate settings are preserved; requests use the configured TypeSafe model unless the individual tool call overrides it.
+>
+> Sensitive-file payloads are omitted from transcript, action and compaction scoring inputs and Git content probes. Current secret environment values and recognized credential fields/forms are redacted before truncation and provider transmission, regardless of the optional upstream masking switch. Ordinary code and verification activity remain available. This cannot identify every arbitrary unlabelled secret; keep secrets out of prompts and ordinary source text.
+>
+> Historical tool previews, write content and edit text remain lazy; edits are read once when rendering the plan. A fresh OMP process is required to load updated TypeScript extensions; `/reload-plugins` does not reload them. The linked loader reads this package's current version directly, so no broad plugin upgrade or relink is needed.
+>
+> Historical v0.1.5 verification: TypeScript typecheck passed and 16 focused contract tests passed (0 failed, 103 assertions). A fresh OMP RPC process loaded that extension and ran `/adversary status` successfully, with zero TypeSafe requests and zero extension errors. No model/provider diagnostic call was made.
+>
+> Historical v0.1.5 compatibility smoke: ordinary `renderDelta` output matched v0.1.1 byte-for-byte; sensitive results and plan credentials were omitted. A synthetic 5,000-call metadata scan formatted zero inputs; one preview read serialized once. This is not a general benchmark. Plugin listing then reported v0.1.5; the original loader junction is unchanged.
+>
+> The 2026-10-07 v0.1.6 integration retains the active local patches and restores upstream's pinned judge-model assertion. Builds, tests and runtime verification are deferred to the integration owner; no process was restarted.
+>
+> Before activating v0.2.0, the integration owner must set `pipeline.jev.enabled: false` in the existing `typesafe.json`. All three new paid pipeline second-opinion routes share that switch. Calibration is a manual bench command, not an automatic extension hook; do not run it during verification. Upstream defaults are unchanged. Verification is deferred: run `bun run test/local-upgrade.e2e.mjs --startup` for the compiled OMP 18.8.7 loader, and `bun run test/local-upgrade.e2e.mjs` for actual compiled-host RPC sessions, native tool execution and context hooks against isolated loopback model and TypeSafe HTTP fixtures. Internal review-cache concurrency and cross-account reuse invariants are covered by exact source preservation and static review, not a mocked-host E2E claim. Neither check sends a live paid request.
+
 A reviewer for the [omp](https://omp.sh/docs) coding agent, powered by [TypeSafe AI](https://typesafe.ai)'s
 System One model (Jev). It follows omp's advisor pattern, a second set of eyes that watches the session as it
 unfolds, in one of two roles, set by `role` in config (default `adversarial`):
@@ -9,12 +25,11 @@ unfolds, in one of two roles, set by `role` in config (default `adversarial`):
 - **`advisory`**: mirrors omp's native advisor's helpful-reviewer framing: worth-checking steps, simpler
   alternatives, missed related updates, ambiguities worth clarifying, and unconsidered requirements.
 
-Delivery (which channel a note goes out on, when it steers, dedupe, budgets) is identical between roles; only
-the question battery and note wording differ. Review notes are advice: they never block a tool call. Two other
-pieces can intervene, and both are described below: the [ambiguity gate](#ambiguity-gate-plan-mode) can refuse
-a plan submission in plan mode until the user has been asked, and the optional [stop gate](#stop-gate) can ask
-the agent to keep going. For users of the [omp-skills](https://github.com/siddicky/omp-skills) pipeline, four local
-[pipeline features](#pipeline-omp-skills) make no Jev call; two of them can block a specific kind of tool call.
+In this local copy, advisory delivery is passive (`nextTurn`, without `triggerTurn`); the adversarial
+role retains upstream delivery. Review notes never block a tool call. The separate
+[ambiguity gate](#ambiguity-gate-plan-mode), optional [stop gate](#stop-gate), and
+[pipeline features](#pipeline-omp-skills) retain their upstream controls. Three pipeline features can take
+a paid Jev second opinion; this installation keeps those calls disabled with `pipeline.jev.enabled: false`.
 
 It also registers a `typesafe_ask` tool exposing all three TypeSafe primitives (noul, choice, score) for direct use.
 
@@ -141,6 +156,12 @@ Adversarial review of the last action flags contract_break (breaks_contract, inc
 </adversarial-note>
 ```
 
+In the adversarial role, delivery mirrors the native advisor: `nit` → aside (off by default),
+`concern` → steer while working / next turn when idle, `blocker` → interrupting steer.
+In the advisory role, every severity is stored for the next normal user prompt without steering
+or starting a turn, with a brief notification. Inline action notes remain an optional upstream
+feature and are disabled here. Severity-aware semantic deduplication and the call budget limit noise.
+
 With `role: "advisory"`, the same triggers instead judge `worth_checking`, `simpler_alternative`,
 `related_update_needed`, `should_clarify`, `missing_consideration`, and a positive-polarity `on_track` noul; a
 severity score with the native advisor's own vocabulary (`Nothing to add`, `Nit`, `Concern`, `Blocker`); and a
@@ -158,6 +179,10 @@ Another file, caller, test, or doc will need a matching change for this step to 
 the advisory role, so notes are countable per role after a run. Gate messages use `ai.typesafe.ambiguity`.
 
 ### Delivery
+The table and steering rules below apply to the adversarial role. Advisory message notes always use
+`nextTurn`, without a turn trigger, including blockers and plan-mode notes. Optional inline advisory
+action notes still attach to the tool result when enabled.
+
 
 | Severity | After a tool result (action review) | After a message or turn review | In plan mode |
 |---|---|---|---|
@@ -187,7 +212,7 @@ the advisory role, so notes are countable per role after a run. Gate messages us
 | Content guard | A concern or blocker with no fired question and no classified defect or theme is dropped (`content_free`) rather than steering with an empty claim. |
 | `maxNotesPerUpdate` | At most this many non-blocker notes per model turn (blockers exempt). Inline notes count. |
 | `maxCallsPerTurn` | At most this many Jev calls per model turn (`call_budget`). |
-| Per-prompt budgets | At most 64 Jev calls (`prompt_budget`) and 12 message reviews per user prompt. Fixed, not configurable. |
+| Per-prompt budgets | At most 64 Jev calls (`prompt_budget`) and 12 message reviews per user prompt. Fixed, not configurable. The pipeline second opinions and the ambiguity gate sit outside this budget. |
 | `immuneTurns` | After a steer, further steers are downgraded for the rest of that model turn plus this many more. A turn is one model call. |
 
 `/adversary status` shows delivered, downgraded and suppressed counts by reason.
@@ -196,11 +221,14 @@ Within one user prompt, successful judgments of the exact same model, role, ques
 (including evidence) are reused, and concurrent identical requests share one call. Changed inputs are judged again;
 delivery, escalation and note budgets still run on every review. Reuse consumes no paid-call budget and records zero
 new usage. Failed requests are not cached, and a new prompt or session clears the judgment cache.
+With unchanged privacy inputs, cache identity and dispatch share one private sanitized payload. Credential or model
+changes refresh it before dispatch and rate-limit retries; a changed paid identity is never cached under the old key.
 
-An HTTP 402 pauses all TypeSafe dispatches for that API key and endpoint for 60 seconds, across reviews, compaction
-and explicit asks. Calls during the pause fail with the original error; they do not reach the provider. The next
-call after the pause retries normally. Changing credentials or endpoint, or resetting the client, permits immediate
-recovery. Other failures retain their existing retry behavior.
+An HTTP 402 pauses all TypeSafe dispatches for that API key and endpoint for 60 seconds, across reviews, the gates,
+pipeline second opinions, compaction and explicit asks. Calls during the pause fail with the original error; they
+do not reach the provider. The next call after the pause retries normally. Pauses are retained independently for
+each credential/endpoint pair: switching back to a paused pair does not bypass it. Switching to a pair without
+an active pause, or resetting the client, permits immediate recovery. Other failures retain their existing retry behavior.
 
 ## Ambiguity gate (plan mode)
 
@@ -332,13 +360,13 @@ comes back byte-identical. The context is scored again only once it has grown by
 `sticky: false` every request is scored again, except that a session whose last request was at least `cacheCeiling` (0.8)
 cache reads is left alone: rewriting it would turn a cheap cached request into a full-price one.
 
-What it sends to TypeSafe is listed in [What leaves your machine](#what-leaves-your-machine) and is masked by
-`adversary.redact`. The spill files are not masked: they hold the tool output as it was, readable by you only (mode 600 in
-a mode 700 directory), and nothing prunes them. A failure (an API error, a timeout, a malformed answer) leaves that request
-unreduced and is logged as `[typesafe] context compaction failed`. A failed scoring batch cancels sibling requests
-from the same rewrite; successful partial answers remain cached. Compaction's `asks` statistic counts successful
-requests only, not failed attempts. It does not run in subagent sessions (see [Subagents](#subagents)).
-Switch it off with `compaction.enabled: false`.
+What it sends to TypeSafe is listed in [What leaves your machine](#what-leaves-your-machine). Local privacy
+redaction and sensitive-input omission apply before scoring inputs are truncated; `adversary.redact` adds
+upstream masking. Spill files still contain original tool output and are not masked; do not enable spill
+for sensitive sessions without reviewing its on-disk access controls. Nothing prunes them. A failure leaves
+that request unreduced and is logged. A failed scoring batch cancels sibling requests from the same rewrite;
+successful partial answers remain cached. Compaction's `asks` statistic counts successful requests only, not
+failed attempts. Compaction runs only in explicitly identified main sessions; switch it off with `compaction.enabled: false`.
 
 It is a port of [omp-jev-compaction](https://github.com/jerryfane/omp-jev-compaction) (MIT) onto this extension's client and
 config. The scoring core is vendored under `src/vendor/fast-jev/` from
@@ -350,9 +378,9 @@ sessions, because omp had already pruned the region by then.
 
 [omp-skills](https://github.com/siddicky/omp-skills) turns a vague request into parallel, critic-gated work in three
 skills: `deep-interview` writes a spec (`.omp/pipeline/specs/<slug>.md`), `ralplan` a PRD (`.omp/pipeline/prd.json`), and
-`dag` runs that PRD from a Python `eval` cell (`run_dag()`, `agent()`). Four features here know about it. None of them
-calls Jev, none sends anything off the machine, and none needs `TYPESAFE_API_KEY`: they read the session branch, the tool
-call, and for the spec check the spec file on disk. None of them approves, writes or runs anything on your behalf.
+`dag` runs that PRD from a Python `eval` cell (`run_dag()`, `agent()`). Four features here know about it. Three of them
+take a Jev second opinion where their exact checks cannot decide (see [Jev second opinions](#jev-second-opinions));
+skill awareness stays local. None of them approves, writes or runs anything on your behalf.
 `/adversary status` has a `pipeline guards` and a `pipeline checks` line showing which are on and what they did.
 
 | Feature | Config key | Default | Acts on |
@@ -361,11 +389,13 @@ call, and for the spec check the spec file on disk. None of them approves, write
 | [Skill awareness](#skill-awareness) | `pipeline.skillAware`, `pipeline.skills` | on; `deep-interview`, `ralplan`, `dag` | `before_agent_start`, `turn_end`, `tool_call`, git evidence |
 | [Spec checks](#spec-checks) | `pipeline.specChecks` | on | `tool_result` for `write`, `edit`, `apply_patch` |
 | [Approval guard](#approval-guard) | `pipeline.approvalGuard` | **off** | `tool_call` for `write`, `edit`, `apply_patch`, `eval` |
+| [Jev second opinions](#jev-second-opinions) | `pipeline.jev` | on; floors 0.5 / 0.45 / 0.85; `timeoutMs` 2500 | plan-mode `eval` naming a dag runner, spec writes, approval flips |
 
-All of them are dormant in [subagent sessions](#subagents), and each one fails open: an error, an unreadable file or an
-input it does not recognize means the call goes ahead. The two guards are the only ones that can block a tool call; the
-reason they return is what the model sees as the tool's error. They are not part of the reviewer: `/adversary off`
-leaves them as they are, and each has its own config key.
+All of them are dormant in [subagent sessions](#subagents). A guard that cannot read its call fails open: an error, an
+unreadable file or an input it does not recognize means the call goes ahead. A Jev call that fails keeps the safe
+default instead: the cell goes ahead, the spec note carries only the local problems, the flip stays blocked. The two
+guards are the only ones that can block a tool call; the reason they return is what the model sees as the tool's error.
+They are not part of the reviewer: `/adversary off` leaves them as they are, and each has its own config key.
 
 ### Plan guard
 
@@ -382,12 +412,19 @@ run_dag() cannot run in plan mode: dag workers are read-only there (no write, ba
   branch wins. Under `--plan-yolo` the `plan-mode-context` message marks it, so the guard applies there too.
 - **A call** is `run_dag(` or `prepare_dag(` in running Python code, with or without a receiver, and inside an f-string
   field. The name in a comment, a string, a docstring or literal f-string text does not count, nor does a longer name
-  (`my_run_dag(`), a bare reference (`partial(run_dag, ...)`), an import, or a `def`. A call through a computed name
-  (`globals()["run_dag"](...)`) is not seen. Cells in another language never match.
+  (`my_run_dag(`), a bare reference (`partial(run_dag, ...)`), an import, or a `def`. The exact finder does not see a
+  call through a computed name (`globals()["run_dag"](...)`); with `pipeline.jev` such a cell goes to Jev (below). Cells
+  in another language never match.
 - **On by default, whether or not omp-skills is installed.** The guard does not look for the skills: it reads the cell. In
   plan mode it blocks any Python `eval` cell that calls `run_dag(` or `prepare_dag(`, including a function of that name
   from your own code or another library, and a block is a failed tool call the model has to work around. The skills are
   not a precondition. To turn it off, set `"pipeline": { "planGuard": false }` in `typesafe.json`.
+- **Jev second opinion.** With `pipeline.jev`, a plan-mode Python cell that names `run_dag`/`prepare_dag` without
+  calling it (an alias, a wrapper, a computed name) is still sent to Jev (`starts_dag_run`, the cell up to 3000 chars)
+  and blocks at or above `planFloor` with a reason that names the entry-point family instead of the call: it opens
+  `Jev judged this cell to start or stage a dag run (run_dag()/prepare_dag())` and goes on as the reason above. Cells
+  that never mention either name cost no call: `print(1)` stays local. Other languages and empty cells are never sent,
+  and without a key the finder stands alone. A call Jev cannot judge goes ahead.
 - **Kill switch.** `TYPESAFE_PIPELINE_GUARD=0` (also `false`, `off`, `no`) turns it off without touching the config
   file; it wins over `pipeline.planGuard`.
 
@@ -451,9 +488,14 @@ the [reviewer's rule](#delivery) for notes after a tool result: an aside is used
 ```
 
 It is advice: a quote that cannot be verified may predate a compaction, so the note asks the model to confirm it or move
-the decision under the unconfirmed assumptions. It never blocks anything, edits the tool result or calls Jev, works in
-headless runs, and is independent of `/adversary off` (`pipeline.specChecks: false` turns it off). A file that is not
-recognizably a spec, an approved spec, and a table-shaped locked-decisions section are left alone. Notes are custom
+the decision under the unconfirmed assumptions. It never blocks anything or edits the tool result, works in
+headless runs, and is independent of `/adversary off` (`pipeline.specChecks: false` turns it off). With `pipeline.jev`
+the draft (up to 8000 chars) and your turns (messages, skill invocations and ask answers: the latest skill invocation
+plus the newest, up to 8 of 400 chars each, as typed for the masker) also go to Jev, which adds at most two
+findings to the same note: an unfounded locked decision (`jev-unfounded`) and a vague criterion (`jev-vague`).
+Without a key, or with no user or skill words to ground the decisions, the local checks stand alone. A file that is not
+recognizably a spec and an approved spec are left alone, by the local check and by Jev; a table-shaped locked-decisions
+section is skipped by the local quote check, and Jev still reads the whole draft. Notes are custom
 messages of type `ai.typesafe.pipeline`.
 
 ### Approval guard
@@ -473,11 +515,47 @@ timed out, and not a question with a single option. A cancelled or failed `ask` 
 
 - **Headless** runs have no `ask` tool, so nothing is blocked: the flip is recorded as `would block` (a log line, and the
   count in `/adversary status`).
+- **Jev second opinion.** With `pipeline.jev`, a blocked flip whose newest ask result holds words you typed through
+  "Other" gets one more look (`approval_granted` at or above `approvalFloor`), even when that result also holds a pick
+  (a multi-question or multi-select ask): Jev sees the pick beside the words. It sees the flip and every readable
+  answer behind it (up to 8 exchanges of 400 chars each, refusals included and a pick omp made on a timeout marked as
+  one, so typed words cannot win over a later pick), and typed approval lets the flip through. Anything else keeps the
+  block, and a granted flip never smuggles a sibling: each flip of the call is judged on its own. A newest result
+  without typed words (only picks, a timeout default, a cancel), stale answers and unreadable shapes never start a
+  judgment, and without a key the exact check stands alone.
 - **It never approves anything.** It only refuses a flip that has no answer behind it.
 - **Not a sandbox.** It guards against honest mistakes. A `bash` command such as `sed -i`, or an `eval` cell that writes
   the marker or the flag itself, is not seen, and neither is a subagent's write. A compaction that drops the answer from
   the branch makes the next flip a block, and the model asks again. An `ask` result in a shape it does not recognize
   lets the flip through.
+
+### Jev second opinions
+
+The exact checks above are deliberately narrow: they never block or accuse on a guess. With `pipeline.jev` (on by
+default), what they cannot decide goes to Jev as one request each (two questions for a spec), fired at the floor for
+its stake (`planFloor` 0.5 to block a cell, `specFloor` 0.45 to note a finding, `approvalFloor` 0.85 to override a
+block), each call timed out by `pipeline.jev.timeoutMs` (2500 ms, at most 10000) with no retries. That timeout bounds
+one attempt; one hook's pipeline calls share a 10 s budget on top, so a many-flip call cannot stack timeouts past
+omp's fail-closed tool_call timeout — when the budget runs out the remaining flips stay blocked. A call that fails
+keeps the safe default: the cell goes ahead, the spec note carries only the local problems, the flip stays blocked.
+`pipeline.jev.enabled: false` (or `TYPESAFE_PIPELINE_JEV=0`) restores the exact checks alone, per feature switch
+unchanged. `/adversary status` shows the switch on its `pipeline guards` line. Everything sent is redacted when
+`adversary.redact` is on, like every other Jev call (see [What leaves your machine](#what-leaves-your-machine));
+user turns go out as typed, since folded text sails through the case-sensitive half of the masker.
+
+The spec judgment reads a draft once per content: an identical rewrite is deduped before any call, and a clean draft
+is remembered once Jev has answered it — a failed or ineligible judgment leaves no key, so the next identical write
+retries instead of remembering a clean it never saw. The plan judgment fires only for cells that name a dag runner; the
+approval judgment only when the newest answer is typed words. omp hands the hooks no cancel signal: each call is bounded
+by `timeoutMs`, and the plan and approval calls of one `tool_call` also by the shared 10 s budget, which aborts them;
+the spec judgment runs after the write (`tool_result`) and is bounded by `timeoutMs` alone. The pipeline calls sit
+outside the reviewer's per-prompt budgets, like the ambiguity gate's.
+
+Known limitations: pipeline Jev judgments are best-effort checks, not an authorization boundary. Approval question/answer
+lines are capped at 400 characters; a trailing withdrawal or condition can be lost before judgment. The local text
+fallback also discards notes beside selected options, so a conditional note can be treated as an unconditional pick.
+`pipeline.approvalGuard` remains off by default. The calibration corpus is synthetic and does not establish
+general accuracy; use explicit short approval choices and do not rely on these checks for permission enforcement.
 
 ## Subagents
 
@@ -498,21 +576,17 @@ Without that:
   calls as there are workers, and worker transcripts and diffs sent to TypeSafe;
 - each subagent's shutdown would overwrite `TYPESAFE_BENCH_LOG`.
 
-- **Still works from any session.** `typesafe_ask` (a model calls it on purpose, so a subagent's model may too),
-  `/adversary` and `/typesafe`.
-- **How a subagent is recognized.** By `ctx.agent`, which omp sets on every hook context: `kind: "sub"`, or a `depth`
-  above 0 (which wins over `kind: "main"`). It is a non-enumerable property, so it is read by name. A host without it is asked for the session header
-  instead: a `parentSession` whose directory holds the session's own file (`<parent>/<agent>.jsonl`). A fork of the
-  main session records a `parentSession` too, but its file sits beside the parent's, so a fork is not mistaken for a
-  subagent. A host that offers neither is treated as the main session.
+- **Explicit access unchanged.** `typesafe_ask` and `/typesafe` remain callable explicitly from any
+  session. `/adversary` requires the main identity so a child cannot mutate the parent's command state.
+- **Main-session isolation.** Automatic hooks run only when the host explicitly reports
+  `ctx.agent.kind === "main"`. A missing identity is skipped rather than guessed from a session header.
+  Upstream's subagent detector and telemetry remain available, but do not relax this local restriction.
 - **What it shows.** `/adversary status` has a `subagent guard` line, and the bench log holds `subagentSessionsSkipped`,
   the number of distinct subagent sessions whose hooks were skipped, isolated agents included. The counts start
   over when the main session does (`/new`, `/resume`, a fork, and plan approval, which omp delivers as a session
   switch), so the bench log holds the subagents that ran since the last of those.
-- **Kill switch.** `TYPESAFE_SUBAGENT_GUARD=0` (also `false`, `off`, `no`) restores the old behavior: the hooks run in
-  subagent sessions too, and share the parent's state. It is an environment variable and nothing else, read on
-  every hook: the config file is loaded at `session_start`, the very hook the guard skips, so a fresh copy of the
-  extension in an isolated agent would never see a config key.
+- **Upstream telemetry switch.** `TYPESAFE_SUBAGENT_GUARD=0` (also `false`, `off`, `no`) disables
+  upstream skip counters/detection. It does not enable local automatic hooks in child or unidentified sessions.
 
 ## Commands and tool
 
@@ -587,7 +661,8 @@ profile (absent file = defaults):
     "skillAware": true,
     "skills": ["deep-interview", "ralplan", "dag"],
     "specChecks": true,
-    "approvalGuard": false
+    "approvalGuard": false,
+    "jev": { "enabled": true, "planFloor": 0.5, "specFloor": 0.45, "approvalFloor": 0.85, "timeoutMs": 2500 }
   },
   "compaction": {
     "enabled": true,
@@ -614,7 +689,7 @@ profile (absent file = defaults):
 | `adversary.tools` | Tools that get an action review. Names are exact and case-sensitive. `[]` reviews no tools. An absent key, a non-array, or a list with nothing usable falls back to the default. A mis-cased known name is corrected with a warning; any other name (an MCP tool, say) is kept as written, silently, and a misspelled one simply never matches. |
 | `adversary.inlineActionNotes` | Attach non-blocker action notes to the tool result instead of sending a message. |
 | `adversary.evidence` | Collect git evidence before action and turn reviews. |
-| `adversary.redact` | Mask obvious secrets in everything sent to TypeSafe; see [What leaves your machine](#what-leaves-your-machine). |
+| `adversary.redact` | Add upstream best-effort masking. Local credential redaction and sensitive-file payload omission remain mandatory; see [What leaves your machine](#what-leaves-your-machine). |
 | `adversary.noul_floor` | A question counts as fired at or above this probability. |
 | `adversary.concern_severity`, `blocker_severity` | Severity score cut-offs (0 to 3). `concern_severity` is never above `blocker_severity`: an inverted pair is repaired with a warning. |
 | `adversary.emitNits`, `maxNotesPerUpdate`, `maxCallsPerTurn`, `immuneTurns` | See [Emission guards](#emission-guards). |
@@ -625,12 +700,13 @@ profile (absent file = defaults):
 | `ambiguityGate.*` | See [Ambiguity gate](#ambiguity-gate-plan-mode). The gate is eligible only while fewer than `maxAsksPerPlan` answers have been observed, so `0` keeps it silent. |
 | `pipeline.planGuard`, `skillAware`, `specChecks`, `approvalGuard` | One switch per [pipeline feature](#pipeline-omp-skills). Two of them can block a tool call: `planGuard`, which is on by default (with or without omp-skills installed; see [Plan guard](#plan-guard)), and `approvalGuard`, which is off. |
 | `pipeline.skills` | Skill names `skillAware` treats as pipeline skills. Case-sensitive, trimmed, each kept once. A bare name also matches that skill under any namespace (`dag` matches `omp-skills/dag`); a `<namespace>/<name>` entry matches only that one. `[]` recognizes none. An absent key, a non-array, or a list with nothing usable falls back to the default. |
+| `pipeline.jev` | Jev second opinions for the plan guard, the spec checks and the approval guard: `enabled`, one floor per stake (`planFloor` 0.5 to block, `specFloor` 0.45 to note, `approvalFloor` 0.85 to override, each 0 to 1), `timeoutMs` (250 to 10000 per call, no retries). Off, the exact local checks stand alone. |
 | `compaction.*` | See [Context compaction](#context-compaction). `keepThreshold` and `cacheCeiling` are 0 to 1, `rewriteGrowth` 0 to 10, `timeoutMs` 250 to 60000 per request to Jev (no retries). |
 
 Numeric values are clamped to their valid ranges, and unknown or mistyped values fall back to the default.
 If `typesafe.json` exists but cannot be read or parsed, the config fails closed: the reviewer, the stop gate, the
-ambiguity gate and context compaction are all off until the file parses, and a warning says why. The pipeline features cost nothing and
-keep their defaults. Config warnings (repairs, rejected
+ambiguity gate, the pipeline Jev second opinions and context compaction are all off until the file parses, and a
+warning says why. The exact pipeline checks cost nothing and keep their defaults. Config warnings (repairs, rejected
 environment values, a failed load) are shown as a notice at session start and on each session switch, and in
 `/adversary status`.
 
@@ -652,10 +728,11 @@ unrecognized value is ignored with a warning.
 | `TYPESAFE_AMBIGUITY_GATE` | Sets `ambiguityGate.enabled`. |
 | `TYPESAFE_AMBIGUITY_THRESHOLD` | A number from 0 to 1; overrides `ambiguityGate.threshold`. Anything else is ignored with a warning. |
 | `TYPESAFE_PIPELINE_GUARD` | Sets `pipeline.planGuard`: `0`, `false`, `off` or `no` is the kill switch for the [plan guard](#plan-guard), which blocks `run_dag(` in plan mode. |
+| `TYPESAFE_PIPELINE_JEV` | Sets `pipeline.jev.enabled`: `0`, `false`, `off` or `no` is the kill switch for the [pipeline Jev second opinions](#jev-second-opinions), which send text to TypeSafe. |
 | `TYPESAFE_DEFAULT_MODEL` | Model to use when the config file sets none. |
 | `TYPESAFE_BASE_URL` | API root for the SDK. Setting it turns the Stencil route off. Default `https://api.typesafe.ai`. |
 | `TYPESAFE_LOG_LEVEL` | Ignored by this extension: the SDK client is pinned to `warn` so a stray `debug` cannot print request bodies. SDK output goes to omp's logger. |
-| `TYPESAFE_SUBAGENT_GUARD` | `0`, `false`, `off` or `no` switches the [subagent guard](#subagents) off: the hooks then run in subagent sessions too, sharing the parent's state. Default on; an unrecognized value leaves it on, with a warning at session start. Not a config key: it is read from the environment on every hook. |
+| `TYPESAFE_SUBAGENT_GUARD` | Controls upstream subagent detection/skip telemetry. `0`, `false`, `off`, `no` turns that off; automatic local hooks still require an explicit main identity. Default on; unrecognized values leave it on with a startup warning. |
 | `TYPESAFE_BENCH_LOG` | A file path. On session shutdown, writes `{ role, phases, stats, usage, costUsd, lastResolvedModel, history, historyDropped, config, ambiguity, subagentSessionsSkipped }` as JSON to it (reviewer telemetry for a single run, used by [the bench](bench/README.md)). `role` and `config` are the effective values, session overrides included; `history` holds up to 2000 review records and `historyDropped` counts any evicted beyond that; `subagentSessionsSkipped` is the number of subagent sessions the extension ignored since the main session last started or switched (plan approval is a switch). Only the main session writes it. Unset by default; a write failure is logged, never thrown. |
 
 ### Review priorities
@@ -688,41 +765,33 @@ each capped:
 | Stop gate | The task, priorities and the final assistant message (2000) |
 | Context compaction | The conversation, in windows of about 60,000 characters: user and assistant text (abridged when a window is large; the goal is your last 3 prompts, 500 chars each), each tool call's name and input (1000 chars at most, less when a window is large), and for each result its status and size, never its output |
 | `typesafe_ask`, `/typesafe test` | Whatever state the model passes and the text of its questions (instructions, option and rubric descriptions), and a fixed probe |
+| Pipeline plan guard | The Python eval cell (3000) in plan mode |
+| Pipeline spec check | The spec text (8000) and your recent turns (up to 8, 400 chars each) |
+| Pipeline approval guard | The flip, its target, and your ask exchanges (questions, picks with timeout defaults marked, and typed replies — up to 8, 400 chars each) |
 
-The [pipeline features](#pipeline-omp-skills) are not in this table: they make no request. The spec check reads the spec
-file on disk, and the guards read the branch and the tool call, all in this process.
+Skill awareness is not in this table: it makes no request. The spec check reads the spec file on disk, and the guards
+read the branch and the tool call, all in this process; what the three Jev second opinions additionally send is in the
+rows above.
 
-So if the agent runs `cat .env`, edits a config holding a key, or prints a token in a test log, that text is in the
-tool result or diff that reaches TypeSafe. Two mitigations apply:
+Sensitive-file contents such as a `cat .env` result are omitted in this local copy. Credentials printed in
+ordinary source or logs are redacted when recognized, but unusual unlabelled values can still leave:
 
-- **Redaction (`adversary.redact`, on by default).** Every string in the state above is run through a
-  best-effort masker before it leaves: private-key blocks, AWS access key IDs, GitHub, Slack, Stripe-style,
-  OpenAI-style and Google API keys, JWTs, `Bearer`/`Basic`/`Token`/`ApiKey` headers, credentials embedded in URLs,
-  and the values of secret-named keys written as text (`password = "..."`, `export API_KEY=...`, `"token": "..."`
-  inside a file or a command; `password`, `secret`, `token`, `api_key`, and similar) become `[REDACTED]`. A quoted
-  value is masked up to its own closing quote, whatever other quote character or escape it holds, if it has 4 or
-  more characters, sits on one line and is not a reference or placeholder as a whole (`${VAR}`, `{{ x }}`, `<X>`,
-  `%s`, `%(name)s`: a value that only starts like one, `"%Tr0ub4dor&3"` or `"<s3cretpass!>"`, is masked); an
-  unquoted value is masked when it has 8 or more characters and a digit or symbol, so `PASSWORD=short1` and
-  `X-Api-Key: abcdefghijklmnop` are not. The same holds once the text sits inside a JSON-escaped tool input,
-  where the backslash before the closing quote counts as a character, so a 3-character value is masked there. A
-  quoted value that runs over a line break is not read across it. Text
-  is masked before it is cut to its cap (looking at a window four times the cap, grown while masking shrinks it, up
-  to sixteen times that), so a cut cannot leave half a secret. Evidence text is masked as it is collected.
-  Structured values are masked by key as well: in a tool input (also where a turn review or the plan text
-  previews a tool call) or a `typesafe_ask` JSON state, everything under an object key that names a secret
-  (`password`, `db_password`, `apiKey`, `credentials`, ...) is masked whole, at any depth (a string of 4 or more
-  characters, or a number of 8 or more digits; shorter values and other keys' values are left to the patterns).
-  Object keys are masked by the same patterns, so a token used as a key does not leave. The question text of `typesafe_ask` is masked like the state; its question ids and option
-  names are masked by pattern only, never whole, so a name such as `password_reset` keeps its description.
-  Lone UTF-16 surrogates, which the API rejects, are repaired whether or not `redact` is on.
+- **Local privacy floor (always on).** Known secret environment values are read dynamically; recognized
+  credential fields, cookies, authorization values, private keys and URL credentials are redacted before
+  truncation and provider transmission. Sensitive-file tool inputs/results and Git contents are omitted,
+  including untracked files and focused diff probes. JSON state fields are handled recursively; question
+  IDs and choice labels retain their schema, while credential values in them are redacted by text.
+- **Additional upstream masking (`adversary.redact`, on by default).** The upstream best-effort masker
+  recognizes extra token formats, controls/invisible text, and secret-named structured fields. Turning it
+  off does not disable the local privacy floor. Lone UTF-16 surrogates are still repaired.
 - **Narrowing.** `adversary.evidence: false` stops all git evidence, `adversary.tools` limits which tool results
   are reviewed, `reviewMessages: false` and `reviewTurns: false` stop the largest transcript payloads,
   `ambiguityGate.enabled: false` stops the plan text, and `/adversary off` stops the reviewer and the gate for
   the session.
 
 Redaction is pattern matching, not a guarantee. A secret in an unusual format, and ordinary source code or
-prose, pass through unchanged. Do not rely on it for material you must not share; turn the reviewer off there.
+prose, pass through unchanged. Do not rely on it for material you must not share; turn the reviewer off there, and
+`pipeline.jev.enabled: false` for the pipeline second opinions (their exact checks stay local).
 
 ## Cost and latency
 
@@ -730,7 +799,9 @@ Jev is priced on input tokens only ($0.042 / Mtok at time of writing) and answer
 use `adversary.timeoutMs` with no retries, so a slow or unreachable API costs at most that much per review and
 never a failure. Gate evaluations use `ambiguityGate.timeoutMs` and the deadline above. The stop gate allows 4 s,
 `typesafe_ask` 10 s per attempt with two retries (about 40 s in all, cancellable), and `/typesafe test` 10 s per
-attempt with one retry, capped at 12 s. A 429 whose `Retry-After` is longer than 5 s fails at once as
+attempt with one retry, capped at 12 s. The pipeline second opinions allow `pipeline.jev.timeoutMs` (2.5 s) per call
+with no retries; the plan and approval calls of one `tool_call` share a 10 s budget, so a call that flips several
+approvals waits at most 10 s. A 429 whose `Retry-After` is longer than 5 s fails at once as
 `rate_limited` instead of being retried; a shorter one (or none) is waited out and retried, within the retry count
 and the call's own cap. `/adversary status` shows session token usage and estimated cost.
 
@@ -740,9 +811,9 @@ evidence, its limits or the masking rules.
 
 Context compaction costs about $0.0006 per window of about 15,000 tokens at that price, and runs only when a request's
 context reaches `compaction.minChars`. Each request to Jev uses `compaction.timeoutMs` with no retries, and one rewrite stops
-after 25 s in all, inside omp's 30 s cap on an extension handler. A pass that fails leaves that request unreduced and
-remembers nothing, so the next request tries again: with the API down, every request over `minChars` first waits up to
-`compaction.timeoutMs`. `compaction.enabled: false` stops that.
+after 25 s in all, inside omp's 30 s cap on an extension handler. A pass that fails leaves that request unreduced;
+successful partial answers stay cached for the next rewrite. Failures can be retried on the next request, except
+HTTP 402 responses share the 60-second dispatch cooldown described above. `compaction.enabled: false` stops compaction.
 
 ## Development
 
@@ -782,9 +853,6 @@ Tests live in `test/`:
 - `test/index.test.ts` drives the real extension factory through a fake `ExtensionAPI` in the order omp really
   emits events (session lifecycle, plan-mode detection, delivery, gate, pipeline guards, budgets, redaction). It runs a private
   copy of `src/` with its own mocked client, because Bun applies `mock.module` across test files;
-- `test/unused-imports.test.ts` fails when a file under `src/`, `test/` or `bench/` imports a name it does not use
-  (`tsc --noUnusedLocals` cannot be turned on for the whole project: `test/host-compat.ts` declares assertion
-  aliases that nothing reads);
 - `test/bench/` covers the benchmark harness, including end-to-end runs against a fake `omp` and a loopback fake
   of the TypeSafe API.
 
@@ -803,11 +871,13 @@ src/compaction.ts  verbatim context reduction: omp message mapping, Jev scoring 
 src/config.ts      defaults, <agent dir>/typesafe.json, validation, env overrides
 src/priorities.ts  ADVERSARY.md (adversarial) / WATCHDOG.md (advisory) discovery and budget
 src/text.ts        text helpers: capping, escaping, secret redaction
+src/security.ts    local dynamic credential redaction and sensitive-file evidence boundaries
 
 src/pipeline/plan-guard.ts  plan guard: blocks run_dag/prepare_dag eval cells in plan mode (Python-aware call finder)
 src/pipeline/skill.ts       skill prompts: parses the expanded and the raw /skill: shapes, tells pipeline skills
 src/pipeline/spec.ts        deep-interview spec checks: tolerant parser, user-quote corpus, <pipeline-check> note
 src/pipeline/approval.ts    approval guard: approval flips, ask-answer evidence, block or would-block decision
+src/pipeline/jev.ts         pipeline Jev second opinions: plan-cell, spec and approval judgments (states, questions, floors)
 src/vendor/fast-jev/        Jev scoring core vendored from tamaratran/fast-jev-compaction (MIT); UPSTREAM_COMMIT names the commit
 
 test/              bun test suites (src modules, index wiring, bench harness) with no network

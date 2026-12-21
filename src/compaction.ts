@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ask } from "./client";
 import { agentDir } from "./config";
 import type { CompactionSettings } from "./config";
+import { isSensitiveToolInput, redactText, redactValue } from "./security";
 import { isRecord, sanitizeValue } from "./text";
 import { compact } from "./vendor/fast-jev/compact";
 import { goalFromMessages } from "./vendor/fast-jev/state";
@@ -66,7 +67,7 @@ function resultText(message: OmpToolResultMessage): string {
  * Folds omp's message stream into the scoring core's shape. omp files a tool result as its own `toolResult` message, while
  * the core expects the results to hang off the following user message, paired by id.
  */
-export function mapOmpMessages(source: readonly OmpMessage[]): Message[] {
+export function mapOmpMessages(source: readonly OmpMessage[], redact = true): Message[] {
 	const messages: Message[] = [];
 	const pending: ToolResult[] = [];
 
@@ -85,11 +86,11 @@ export function mapOmpMessages(source: readonly OmpMessage[]): Message[] {
 			const content = Array.isArray(message.content) ? message.content : [];
 			const toolUses: ToolUse[] = content
 				.filter((part): part is OmpToolCall => isRecord(part) && part.type === "toolCall" && typeof part.id === "string" && typeof part.name === "string")
-				.map((part) => ({ tool_use_id: part.id, tool: part.name, input: part.arguments ?? {} }));
-			messages.push({ role: "assistant", text: textOf(content), toolUses });
+				.map((part) => ({ tool_use_id: part.id, tool: part.name, input: isSensitiveToolInput(part.arguments) ? { omitted: "[sensitive file content omitted]" } : sanitizeValue(redactValue(part.arguments ?? {}), redact) as Record<string, unknown> }));
+			messages.push({ role: "assistant", text: sanitizeValue(redactText(textOf(content)), redact) as string, toolUses });
 		} else if (message.role === "user" || message.role === "developer") {
 			flushResults();
-			messages.push({ role: "user", text: textOf(message.content), toolUses: [] });
+			messages.push({ role: "user", text: sanitizeValue(redactText(textOf(message.content)), redact) as string, toolUses: [] });
 		}
 	}
 
@@ -331,6 +332,8 @@ export const REWRITE_BUDGET_MS = 25_000;
  * tool result's text, so a call record is never erased, whatever Jev says about the call.
  */
 export interface ContextReducerSettings extends Omit<CompactOptions, "allowDroppingCalls"> {
+	/** Optional upstream masking before scoring caps; the local privacy floor always applies. Default on. */
+	redact?: boolean;
 	/** Park dropped payloads on disk and name the file. Default on. */
 	spill?: SpillOptions & { enabled?: boolean };
 	maxWindowChars?: number;
@@ -455,7 +458,7 @@ export function createContextReducer(asker: SignalAsker, settings: ContextReduce
 	let state: StickyState | undefined;
 
 	return async function reduceContext(messages: readonly OmpMessage[]): Promise<OmpMessage[] | undefined> {
-		const mapped = mapOmpMessages(messages);
+		const mapped = mapOmpMessages(messages, settings.redact !== false);
 		const before = transcriptChars(mapped);
 		if (before < (settings.minChars ?? 150_000)) return undefined;
 
@@ -527,7 +530,7 @@ export function createContextReducer(asker: SignalAsker, settings: ContextReduce
 		if (state) for (const [id, text] of state.replacements) if (!replacements.has(id)) replacements.set(id, text);
 
 		const out = applyReplacements(messages, replacements);
-		const after = transcriptChars(mapOmpMessages(out));
+		const after = transcriptChars(mapOmpMessages(out, settings.redact !== false));
 		state = { replacements, baselineChars: before, requestsSinceRewrite: 0, rewrites: (state?.rewrites ?? 0) + 1 };
 
 		settings.onStats?.({ before, after, asks: cachingAsker.asks, cached: cachingAsker.answered, dropped, windows: windows.length, rewrites: state.rewrites });
@@ -543,6 +546,7 @@ export function createContextReducer(asker: SignalAsker, settings: ContextReduce
 export function createCompactor(cfg: CompactionSettings, options: { redact: boolean; log?: (message: string) => void }): ContextReducer {
 	const log = options.log;
 	return createContextReducer(clientAsker({ timeoutMs: cfg.timeoutMs, redact: options.redact }), {
+		redact: options.redact,
 		keepThreshold: cfg.keepThreshold,
 		minChars: cfg.minChars,
 		spill: { enabled: cfg.spill },

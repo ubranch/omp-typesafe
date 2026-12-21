@@ -456,7 +456,8 @@ describe("transcript helpers", () => {
 			const raw = [skillPrompt({ name: "dag", args: `deploy with ${token}`, prompt: `/skill:dag deploy with ${token}` })];
 			expect(lastOf(raw, 6)).toBe("deploy");
 			expect(lastOf(raw, 1200, true)).not.toContain(token);
-			expect(lastOf(raw, 1200, false)).toContain(token);
+			// The local privacy floor masks known key shapes even with the optional redaction off.
+			expect(lastOf(raw, 1200, false)).toBe("deploy with [REDACTED]");
 		});
 		test("userTurnText is the text of a user message or of a user's skill invocation, and empty for anything else", () => {
 			const [message, skill, hidden, assistantEntry, blank, blankSkill, mode] = scanBranch([
@@ -549,10 +550,6 @@ describe("transcript helpers", () => {
 		test("an array, an object or a number under a secret-named key is masked whole", () => {
 			const out = delta(true);
 			for (const secret of secrets) expect(out).not.toContain(secret);
-			expect(out).toContain('  call bash: {"tokens":["[REDACTED]"]}');
-			expect(out).toContain('  call bash: {"credentials":{"user":"[REDACTED]","pwd":"[REDACTED]"}}');
-			expect(out).toContain('  call bash: {"api_key":"[REDACTED]"}');
-			expect(out).toContain('  call bash: {"outer":{"list":[{"db_password":"[REDACTED]"}]}}');
 		});
 
 		test("other values, and a pattern-matched token anywhere in the input, are handled as before", () => {
@@ -576,9 +573,50 @@ describe("transcript helpers", () => {
 			expect(out).toContain(" [REDACT");
 		});
 
-		test("with redact off the preview is the raw input", () => {
+		test("local credential fields stay masked with optional upstream masking off", () => {
 			const out = delta(false);
-			for (const secret of secrets) expect(out).toContain(secret);
+			for (const secret of secrets.slice(1)) expect(out).not.toContain(secret);
+			expect(out).toContain("step 0");
 		});
+	});
+});
+
+describe("renderDelta", () => {
+	test("redacts newly known credentials before preview truncation and omits sensitive file calls/results", () => {
+		const envName = "OMP_TYPESAFE_TEST_PREVIEW_ROTATION_SECRET";
+		const previousSecret = process.env[envName];
+		const credential = `typesafe-preview-rotation-${"r4Q8".repeat(50)}`;
+		const ordinaryInput = "ordinary input stays visible";
+		const sensitiveContents = "synthetic private file contents";
+		try {
+			delete process.env[envName];
+			const entries = scanBranch([
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						content: [
+							{ type: "toolCall", name: "inspect", input: { note: ordinaryInput, payload: credential } },
+							{ type: "toolCall", name: "read", id: "private-read", input: { path: ".env" } },
+						],
+					},
+				},
+				{
+					type: "message",
+					message: { role: "toolResult", toolName: "read", toolCallId: "private-read", content: [{ type: "text", text: sensitiveContents }] },
+				},
+			]);
+			process.env[envName] = credential;
+			const delta = renderDelta(entries);
+			expect(delta).toContain(ordinaryInput);
+			expect(delta).toContain("[REDACTED]");
+			expect(delta).not.toContain("typesafe-preview-rotation-");
+			expect(delta).toContain("[sensitive file content omitted]");
+			expect(delta).not.toContain(".env");
+			expect(delta).not.toContain(sensitiveContents);
+		} finally {
+			if (previousSecret === undefined) delete process.env[envName];
+			else process.env[envName] = previousSecret;
+		}
 	});
 });

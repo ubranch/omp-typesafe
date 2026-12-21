@@ -1,3 +1,4 @@
+import { isSensitivePath, isSensitiveToolInput } from "./security";
 import { cap, firstLine, inputPaths, isRecord, MASK_HEADROOM, maskedCap, maskedFirstLine, maskedTail, sanitizeValue, stringifyInput } from "./text";
 
 /**
@@ -8,9 +9,9 @@ import { cap, firstLine, inputPaths, isRecord, MASK_HEADROOM, maskedCap, maskedF
 
 export interface ToolCallView {
 	name: string;
-	/** The input as omp recorded it (not copied); previewOf renders it, masked by key as well as by pattern. */
+	/** Original input by reference for ordinary calls; sensitive-file inputs are replaced by an omission marker. */
 	input: unknown;
-	/** First line of the input as JSON, unmasked, kept 4x as long as a prompt shows it (PREVIEW_MAX). */
+	/** Lazy JSON first line with local credential redaction, kept 4x as long as a prompt shows it (PREVIEW_MAX). */
 	inputPreview: string;
 	/** `path` / `file_path` input, when the call targets one. */
 	path: string | null;
@@ -91,7 +92,7 @@ function stringField(record: Record<string, unknown> | null, ...keys: string[]):
 	return null;
 }
 
-function scanToolCall(block: Record<string, unknown>): ToolCallView {
+function scanToolCall(block: Record<string, unknown>, sensitiveCallIds: Set<string>): ToolCallView {
 	const name = typeof block.name === "string" ? block.name : typeof block.toolName === "string" ? block.toolName : "tool";
 	const input = block.input ?? block.arguments ?? block.args;
 	const fields = isRecord(input) ? input : null;
@@ -100,25 +101,27 @@ function scanToolCall(block: Record<string, unknown>): ToolCallView {
 	// omp's default edit mode is hashline: `{ input: string }`, with the target only in the patch's header lines.
 	const patch = name === "edit" ? (typeof input === "string" ? input : stringField(fields, "input")) : null;
 	const editPaths = patch !== null && path === null ? inputPaths(input) : [];
+	const sensitive = isSensitiveToolInput(input);
+	if (sensitive && typeof block.id === "string") sensitiveCallIds.add(block.id);
 	return {
 		name,
-		input,
+		input: sensitive ? "[sensitive file content omitted]" : input,
 		// Metadata scans do not need to format every historical tool payload.
 		get inputPreview() {
-			return firstLine(stringifyInput(input, PREVIEW_MAX * MASK_HEADROOM), PREVIEW_MAX * MASK_HEADROOM);
+			return sensitive ? "[sensitive file content omitted]" : firstLine(stringifyInput(input, PREVIEW_MAX * MASK_HEADROOM), PREVIEW_MAX * MASK_HEADROOM);
 		},
 		path,
 		get content() {
-			return typeof written === "string" ? cap(written, WRITE_CONTENT_CAP) : "";
+			return typeof written === "string" ? (sensitive ? "[sensitive file content omitted]" : cap(written, WRITE_CONTENT_CAP)) : "";
 		},
 		get editText() {
-			return name === "edit" ? (patch !== null && editPaths.length > 0 ? cap(patch, EDIT_TEXT_CAP) : stringifyInput(input, EDIT_TEXT_CAP)) : "";
+			return name === "edit" ? (sensitive ? "[sensitive file content omitted]" : patch !== null && editPaths.length > 0 ? cap(patch, EDIT_TEXT_CAP) : stringifyInput(input, EDIT_TEXT_CAP)) : "";
 		},
 		editPaths,
 	};
 }
 
-function scanMessage(raw: Record<string, unknown>): MessageView {
+function scanMessage(raw: Record<string, unknown>, sensitiveCallIds: Set<string>): MessageView {
 	const role = typeof raw.role === "string" ? raw.role : "";
 	const toolName = typeof raw.toolName === "string" ? raw.toolName : null;
 	let text = "";
@@ -129,9 +132,12 @@ function scanMessage(raw: Record<string, unknown>): MessageView {
 			if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
 				text += (text ? "\n" : "") + block.text;
 			} else if (block.type === "toolCall") {
-				toolCalls.push(scanToolCall(block));
+				toolCalls.push(scanToolCall(block, sensitiveCallIds));
 			}
 		}
+	}
+	if (role === "toolResult" && (sensitiveCallIds.has(String(raw.toolCallId ?? "")) || isSensitivePath(text.split("\n", 1)[0] ?? ""))) {
+		text = "[sensitive file content omitted]";
 	}
 	return {
 		role,
@@ -158,6 +164,7 @@ function scanSkillPrompt(raw: Record<string, unknown>): SkillPromptView | null {
 export function scanBranch(branch: unknown): EntryView[] {
 	if (!Array.isArray(branch)) return [];
 	const out: EntryView[] = [];
+	const sensitiveCallIds = new Set<string>();
 	for (const raw of branch) {
 		if (!isRecord(raw)) continue;
 		const type = typeof raw.type === "string" ? raw.type : "";
@@ -166,7 +173,7 @@ export function scanBranch(branch: unknown): EntryView[] {
 			type,
 			customType: typeof raw.customType === "string" ? raw.customType : null,
 			content: typeof raw.content === "string" ? raw.content : "",
-			message: type === "message" && isRecord(raw.message) ? scanMessage(raw.message) : null,
+			message: type === "message" && isRecord(raw.message) ? scanMessage(raw.message, sensitiveCallIds) : null,
 			skill: type === "custom_message" && raw.customType === SKILL_PROMPT_TYPE ? scanSkillPrompt(raw) : null,
 			mode: type === "mode_change" && typeof raw.mode === "string" ? raw.mode : null,
 			planFilePath: type === "mode_change" ? stringField(isRecord(raw.data) ? raw.data : null, "planFilePath") : null,

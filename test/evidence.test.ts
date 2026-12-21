@@ -16,6 +16,7 @@ import {
 	suspectIdentifiers,
 } from "../src/evidence";
 import type { Evidence, ExecLike } from "../src/evidence";
+import { redactText } from "../src/security";
 import { escapeAttr } from "../src/text";
 import { LIMITS } from "./limits";
 
@@ -1082,11 +1083,16 @@ describe("redaction", () => {
 		});
 
 		// What the window grows to is bounded, so a key block with no end cannot make the masking cost what the file does.
-		test("an unterminated block 40 MB long is still masked in a bounded window", async () => {
-			const huge = `-----BEGIN PRIVATE KEY-----${"A".repeat(40_000_000)}`;
+		test("an unterminated block 10 MB long is still masked in a bounded window", async () => {
+			const huge = `-----BEGIN PRIVATE KEY-----${"A".repeat(10_000_000)}`;
+			redactText(huge);
+			const scanStarted = performance.now();
+			redactText(huge);
+			const scan = performance.now() - scanStarted;
 			const started = performance.now();
 			const ev = await collectEvidence(stub(new Set(), { answers: { "diff --unified=3": `diff --git a/a.ts b/a.ts\n+${huge}\n` } }), "/repo");
-			expect(performance.now() - started).toBeLessThan(1000);
+			// One local redaction scan of the diff, not one per window size.
+			expect(performance.now() - started).toBeLessThan(scan * 2.5);
 			expect(ev.fileDiffs?.[0]).toBe("diff --git a/a.ts b/a.ts\n+[REDACTED]");
 		});
 	});
@@ -1117,18 +1123,19 @@ describe("recordAction", () => {
 	test("masks secrets in the command text and bounds its length", () => {
 		recordAction("bash", { command: `curl -H "Authorization: Bearer ${"a".repeat(30)}" https://x.test/${"p".repeat(200)}` });
 		const [entry] = commandsThisTurn();
-		expect(entry).toContain("Bearer [REDACTED]");
+		expect(entry).toContain("[REDACTED]");
 		expect(entry).not.toContain("aaaaaaaaaaaaaaaa");
 		expect(entry.length).toBeLessThanOrEqual("bash: ".length + 80);
 	});
 
-	test("redact false keeps the command text as written, control characters still stripped", () => {
+	test("local credential masking cannot be disabled for command evidence", () => {
 		const token = `ghp_${"Z".repeat(36)}`;
 		recordAction("bash", { command: `export GITHUB_TOKEN=${token}\u202e && ls`, redact: false });
 		recordAction("bash", { command: `export GITHUB_TOKEN=${token} && ls`, redact: true });
 		recordAction("bash", { command: `export GITHUB_TOKEN=${token} && ls` });
 		const [raw, masked, byDefault] = commandsThisTurn();
-		expect(raw).toBe(`bash: export GITHUB_TOKEN=${token} && ls`);
+		expect(raw).not.toContain(token);
+		expect(raw).toContain("export GITHUB_TOKEN=[REDACTED] && ls");
 		expect(masked).toBe("bash: export GITHUB_TOKEN=[REDACTED] && ls");
 		expect(byDefault).toBe(masked);
 	});
