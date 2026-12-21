@@ -644,7 +644,7 @@ unrecognized value is ignored with a warning.
 
 | Variable | Effect |
 |---|---|
-| `TYPESAFE_API_KEY` | Required for any Jev call. Read by the SDK. |
+| `TYPESAFE_API_KEY` | Required for any Jev call. When omp has a Stencil login, calls go to Stencil Cloud with that login instead, and this key is not billed. |
 | `TYPESAFE_CONFIG` | An alternate config file path, read instead of `<agent dir>/typesafe.json`. |
 | `PI_CODING_AGENT_DIR` | omp's active profile directory. Moves `typesafe.json`, the user-level priority files, the `/adversary dump` location and the compaction spill directory. |
 | `TYPESAFE_ROLE` | `"advisory"` or `"adversarial"`; overrides `role`. |
@@ -653,7 +653,7 @@ unrecognized value is ignored with a warning.
 | `TYPESAFE_AMBIGUITY_THRESHOLD` | A number from 0 to 1; overrides `ambiguityGate.threshold`. Anything else is ignored with a warning. |
 | `TYPESAFE_PIPELINE_GUARD` | Sets `pipeline.planGuard`: `0`, `false`, `off` or `no` is the kill switch for the [plan guard](#plan-guard), which blocks `run_dag(` in plan mode. |
 | `TYPESAFE_DEFAULT_MODEL` | Model to use when the config file sets none. |
-| `TYPESAFE_BASE_URL` | API root for the SDK. Default `https://api.typesafe.ai`. |
+| `TYPESAFE_BASE_URL` | API root for the SDK. Setting it turns the Stencil route off. Default `https://api.typesafe.ai`. |
 | `TYPESAFE_LOG_LEVEL` | Ignored by this extension: the SDK client is pinned to `warn` so a stray `debug` cannot print request bodies. SDK output goes to omp's logger. |
 | `TYPESAFE_SUBAGENT_GUARD` | `0`, `false`, `off` or `no` switches the [subagent guard](#subagents) off: the hooks then run in subagent sessions too, sharing the parent's state. Default on; an unrecognized value leaves it on, with a warning at session start. Not a config key: it is read from the environment on every hook. |
 | `TYPESAFE_BENCH_LOG` | A file path. On session shutdown, writes `{ role, phases, stats, usage, costUsd, lastResolvedModel, history, historyDropped, config, ambiguity, subagentSessionsSkipped }` as JSON to it (reviewer telemetry for a single run, used by [the bench](bench/README.md)). `role` and `config` are the effective values, session overrides included; `history` holds up to 2000 review records and `historyDropped` counts any evicted beyond that; `subagentSessionsSkipped` is the number of subagent sessions the extension ignored since the main session last started or switched (plan approval is a switch). Only the main session writes it. Unset by default; a write failure is logged, never thrown. |

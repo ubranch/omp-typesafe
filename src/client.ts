@@ -12,6 +12,7 @@ import {
 } from "@typesafe-ai/sdk";
 import type { EntryType, Logger, Questions } from "@typesafe-ai/sdk";
 import { getConfig } from "./config";
+import type { HostModelRegistry } from "./host";
 
 /**
  * SDK wrapper. All TypeSafe traffic goes through here so usage tracking,
@@ -68,19 +69,24 @@ export function apiKeyPresent(): boolean {
 	return !!process.env.TYPESAFE_API_KEY?.trim();
 }
 
+/** Stencil Cloud serves the same System One API under the omp pass. */
+const STENCIL_BASE_URL = "https://cloud.stencil.so";
+/** The session's omp credentials; its Stencil login token rotates hourly, so it is resolved per request. */
+let stencilAuth: HostModelRegistry | undefined;
+
 /**
  * The shared client, built with the configured model as its default. A per-call model override never
  * reaches the cache (ask() puts it in the request body), so one bad override cannot poison later
  * calls. `logLevel` is pinned: left to the SDK it would follow TYPESAFE_LOG_LEVEL, where "debug" dumps
  * every request body (task text, diffs) into the terminal and an invalid value makes this throw.
  */
-export function getClient(): TypeSafeClient {
+export function getClient(stencilToken?: string): TypeSafeClient {
 	const model = getConfig().model;
-	const apiKey = process.env.TYPESAFE_API_KEY?.trim() || undefined;
-	const baseURL = (process.env.TYPESAFE_BASE_URL?.trim() || undefined)?.replace(/\/+$/, "");
+	const apiKey = stencilToken ?? (process.env.TYPESAFE_API_KEY?.trim() || undefined);
+	const baseURL = stencilToken ? STENCIL_BASE_URL : (process.env.TYPESAFE_BASE_URL?.trim() || undefined)?.replace(/\/+$/, "");
 	if (client && clientModel === model && clientApiKey === apiKey && clientBaseURL === baseURL) return client;
 	try {
-		client = new TypeSafeClient({ defaultModel: model, logLevel: "warn", logger: routedLogger });
+		client = new TypeSafeClient({ apiKey, baseURL, defaultModel: model, logLevel: "warn", logger: routedLogger });
 		clientModel = model;
 		clientApiKey = apiKey;
 		clientBaseURL = baseURL;
@@ -101,7 +107,8 @@ export function getClientError(): string | null {
 	return clientError;
 }
 
-export function resetClient(): void {
+export function resetClient(auth?: HostModelRegistry): void {
+	stencilAuth = auth;
 	client = null;
 	clientModel = null;
 	clientApiKey = undefined;
@@ -215,7 +222,13 @@ export async function ask(
 		// A 429 is retried here, not by the SDK: only when it names a wait the caller can afford, within maxRetries.
 		for (let rateLimited = 0; ; rateLimited++) {
 			if (controller.signal.aborted) throw new APIUserAbortError(undefined, { cause: controller.signal.reason });
-			const sdkClient = getClient();
+			// An explicit TYPESAFE_BASE_URL wins; without a Stencil login the TypeSafe key is used.
+			const stencilToken = stencilAuth && !process.env.TYPESAFE_BASE_URL?.trim()
+				? await stencilAuth.getApiKeyForProvider("stencil", undefined, { signal: controller.signal }).catch((err: unknown) => {
+					throw controller.signal.aborted ? new APIUserAbortError(undefined, { cause: err }) : err;
+				})
+				: undefined;
+			const sdkClient = getClient(stencilToken);
 			const apiKey = clientApiKey;
 			const baseURL = clientBaseURL;
 			if (creditCooldown && creditCooldown.apiKey === apiKey && creditCooldown.baseURL === baseURL && Date.now() < creditCooldown.until) {

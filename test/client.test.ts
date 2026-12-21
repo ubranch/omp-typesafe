@@ -341,6 +341,55 @@ describe("insufficient-credit cooldown", () => {
 		}
 	});
 
+	test("a Stencil login sends each request to Stencil Cloud with its current token; signing out or an explicit base URL uses the TypeSafe key", async () => {
+		const baseURL = process.env.TYPESAFE_BASE_URL;
+		const loopbackFetch = globalThis.fetch;
+		const sent: string[] = [];
+		globalThis.fetch = (async (input, init) => {
+			const request = new Request(String(input), init);
+			sent.push(`${new URL(request.url).origin} ${request.headers.get("authorization")}`);
+			return okResponse((await request.json()) as Record<string, unknown>);
+		}) as typeof fetch;
+		let token: string | undefined = "login-1";
+		resetClient({ getApiKeyForProvider: async (provider) => (provider === "stencil" ? token : undefined) });
+		try {
+			await ask("explicit base URL", questions);
+			delete process.env.TYPESAFE_BASE_URL;
+			await ask("signed in", questions);
+			token = "login-2";
+			await ask("token rotated", questions);
+			token = undefined;
+			await ask("signed out", questions);
+			expect(sent).toEqual([
+				`${baseURL} Bearer test-key`,
+				"https://cloud.stencil.so Bearer login-1",
+				"https://cloud.stencil.so Bearer login-2",
+				"https://api.typesafe.ai Bearer test-key",
+			]);
+		} finally {
+			process.env.TYPESAFE_BASE_URL = baseURL;
+			globalThis.fetch = loopbackFetch;
+		}
+	});
+
+	test("a Stencil token lookup that outlasts the budget is reported as a timeout", async () => {
+		const baseURL = process.env.TYPESAFE_BASE_URL;
+		delete process.env.TYPESAFE_BASE_URL;
+		resetClient({
+			getApiKeyForProvider: (_provider, _sessionId, options) => {
+				const { promise, reject } = Promise.withResolvers<string | undefined>();
+				options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));
+				return promise;
+			},
+		});
+		try {
+			const failure = await ask("slow login", questions, { budgetMs: 50 }).catch((err: unknown) => err);
+			expect(describeError(failure)).toBe("timeout");
+		} finally {
+			process.env.TYPESAFE_BASE_URL = baseURL;
+		}
+	});
+
 	test("changing the base URL recovers immediately without resetClient and never dispatches to the old endpoint", async () => {
 		const baseURL = process.env.TYPESAFE_BASE_URL;
 		let recoveredRequests = 0;

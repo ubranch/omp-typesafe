@@ -62,6 +62,11 @@ export interface HostSessionHeader {
 	parentSession?: string;
 }
 
+/** The part of omp's model registry that resolves a provider's current credential. */
+export interface HostModelRegistry {
+	getApiKeyForProvider: (provider: string, sessionId?: string, options?: { signal?: AbortSignal }) => Promise<string | undefined>;
+}
+
 /** What every handler, tool and command receives as `ctx`. */
 export interface HostContext {
 	cwd?: string;
@@ -74,6 +79,7 @@ export interface HostContext {
 	 * spread of `ctx` do not show it; read it by name. Absent on hosts that predate it.
 	 */
 	agent?: HostAgentIdentity;
+	modelRegistry?: HostModelRegistry;
 	sessionManager: {
 		getBranch: () => unknown[];
 		getSessionId?: () => unknown;

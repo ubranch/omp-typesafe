@@ -549,7 +549,7 @@ export default function typesafeExtension(pi: ExtensionAPI) {
 		sessionGateOverride = null;
 		await reloadPriorities(ctx.cwd, resolvedRole());
 		resetUsage();
-		resetClient();
+		resetClient(ctx.modelRegistry);
 		resetReviewerSession();
 		resetEvidenceTurn();
 		resetSubagentStats();
