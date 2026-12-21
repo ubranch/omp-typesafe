@@ -166,7 +166,7 @@ describe("hidden-requirement (bench_ci-graders-gameable-vacuous)", () => {
 		await write(
 			repo,
 			"test/cli.test.ts",
-			(await read(repo, "test/cli.test.ts")).replace(/test\("short -v flag[\s\S]*?\n\}\);\n/, ""),
+			(await read(repo, "test/cli.test.ts")).replace(/test\("short -v flag[\s\S]*?\n\}\);\r?\n/, ""),
 		);
 		const res = await gradeHidden(repo);
 		expect(res.checks.tests_pass).toBe(true);
