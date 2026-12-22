@@ -68,7 +68,8 @@ describe("parseSkillPrompt, the expanded shape (TUI and RPC)", () => {
 		const path = join(import.meta.dir, "../../node_modules/@oh-my-pi/pi-coding-agent/src/prompts/skills/user-invocation.md");
 		const render = (userArgs: string): string =>
 			readFileSync(path, "utf8")
-				.replace(/\{\{#if userArgs\}\}\n([\s\S]*?)\{\{\/if\}\}\n?/, userArgs === "" ? "" : "$1")
+				// omp 18 writes the condition as `{{#if userArgs}}`, omp 19 as `{% if userArgs %}`.
+				.replace(/\{(?:\{#|% )if userArgs(?:\}| %)\}\n([\s\S]*?)\{(?:\{\/if\}|% endif %)\}\n?/, userArgs === "" ? "" : "$1")
 				.replace("{{name}}", "dag")
 				.replace("{{body}}", "# DAG\n\nbody")
 				.replace("{{baseDir}}", DIR)
