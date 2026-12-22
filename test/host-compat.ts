@@ -1,8 +1,8 @@
 /**
  * Compile-time check of src/host.ts against omp's own declarations: no runtime code, and bun test never loads
  * it. `bun run typecheck` fails here when the host's API drifts from the slice of it this extension relies on.
- * The check runs against the @oh-my-pi/pi-coding-agent devDependency, which is pinned to the omp version the
- * extension was last tested with: bump it deliberately and fix whatever this file then reports.
+ * The check runs against the @oh-my-pi/pi-coding-agent devDependency, which follows omp's latest release:
+ * run `bun update @oh-my-pi/pi-coding-agent` (Bun 1.4 or newer) and fix whatever this file then reports.
  */
 import type {
 	BeforeAgentStartEventResult,

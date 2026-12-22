@@ -141,7 +141,7 @@ function realOrSelf(path: string): string {
 
 /**
  * Which omp the bench measures, resolved once and never by a bare `omp`. `bun run bench/run.ts` puts
- * `<repo>/node_modules/.bin` first on PATH, and this repo pins @oh-my-pi/pi-coding-agent there as a devDependency (for
+ * `<repo>/node_modules/.bin` first on PATH, and this repo has @oh-my-pi/pi-coding-agent there as a devDependency (for
  * the extension's types), so a bare `omp` would quietly mean that package build instead of the omp installed on the
  * machine. `OMP_BIN` names one explicitly; otherwise the first omp on PATH outside that shim directory wins; the shim
  * is the last resort. Null when none is found (or `OMP_BIN` does not exist), never a silent fallback.

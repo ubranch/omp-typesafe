@@ -1,9 +1,7 @@
 name: omp drift
 
-# The type check compares src/host.ts with the pinned omp release (see test/host-compat.ts). This weekly run does the
-# same against the latest release, so an omp change that breaks the extension shows up before anyone bumps the pin.
-# `--exact` keeps package.json's pin an exact version, as test/docs.test.ts requires; without it bun writes a caret range
-# and the test step would fail every week whether or not omp had drifted.
+# The type check compares src/host.ts with the latest omp release (see test/host-compat.ts). CI does the same on every
+# push; this weekly run catches an omp change that breaks the extension while nobody is pushing.
 
 on:
   schedule:
@@ -23,6 +21,6 @@ jobs:
         with:
           bun-version: 1.3.x
       - run: bun install --frozen-lockfile
-      - run: bun add --dev --exact @oh-my-pi/pi-coding-agent@latest
+      - run: bun update @oh-my-pi/pi-coding-agent
       - run: bun run typecheck
       - run: bun test

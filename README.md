@@ -835,14 +835,15 @@ trusted publisher on npmjs.com names that file, so the file keeps its old name.
 
 omp's host package is not a runtime dependency, so `src/host.ts` declares the slice of the extension API the
 plugin uses as local types. `test/host-compat.ts` (type-level only, picked up by `bun run typecheck`) checks those
-types against the host's own declarations, from `@oh-my-pi/pi-coding-agent` pinned as a devDependency to the omp
-version the plugin was last tested with. Every field the extension names must still exist on the host's type, in a
+types against the host's own declarations, from the `@oh-my-pi/pi-coding-agent` devDependency, which follows omp's
+`latest` release. Every field the extension names must still exist on the host's type, in a
 type that fits the way the data flows: a host change that renames or drops a field the extension reads (from an
 event, from `ctx`, from what `pi.exec` returns), or one it sets (`block`, `continue`, `message`, `triggerTurn`, a
 tool's `approval`, a tool result's `isError` and `details`, the `cwd` and `signal` options of `pi.exec`), narrows a
 parameter type, or changes what `pi.zod` accepts fails the typecheck. (The `pi.zod` builders that take schemas are
-checked by replaying the calls the extension makes on the host's own builder.) Bump the pin on purpose and fix what the check reports. A weekly workflow (`.github/workflows/omp-drift.yml`) runs the
-typecheck and the tests against the latest omp release, so a break shows up before the pin is bumped. `pi.zod` is
+checked by replaying the calls the extension makes on the host's own builder.) `bun.lock` records the release last
+installed; run `bun update @oh-my-pi/pi-coding-agent` with Bun 1.4 or newer to move to the newest one and fix what the
+check reports (Bun 1.3 replaces `latest` in `package.json` with a caret range; do not commit that). CI updates on every run, and a weekly workflow (`.github/workflows/omp-drift.yml`) does it when nobody pushes. `pi.zod` is
 omp's own Zod-compatible builder, not Zod: `enum` takes a non-empty array and `record` takes a value schema or a key
 and a value schema.
 
